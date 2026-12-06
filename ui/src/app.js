@@ -38,6 +38,24 @@ const state = {
   inspectResult: null,
   inspectSubFilter: "",
 
+  // Local Upload & Community Submission tab
+  uploadFile: null, // { fileName, fileSize, dataBase64 }
+  uploadLocalDir: "",
+  uploadKind: "auto",
+  uploadSlug: "",
+  uploadAllowRisk: false,
+  uploadingLocal: false,
+
+  subRepoInput: "",
+  subSubpath: "",
+  subTitle: "",
+  subDesc: "",
+  subCategory: "all",
+  subKind: "auto",
+  subLoading: false,
+  subPrepared: null,
+  subSubmittedResult: null,
+
   // Installed tab
   installed: [],
   installedByRepo: {},
@@ -137,6 +155,219 @@ const bridge = createMarketplaceBridge({
     smartRefreshView();
   },
 });
+
+function openPostInstallModal(it) {
+  if (!it) return;
+  const stepsHtml = (it.activation?.steps || [])
+    .map((s) => `<li style="margin-bottom:8px">${escapeHtml(s)}</li>`)
+    .join("");
+  const authorGuideHtml = it.activation?.readmeSnippet
+    ? `<div style="padding:12px 14px;border-radius:8px;background:var(--bg-main);border:1px solid var(--border-col);margin-bottom:14px">
+         <div style="font-weight:700;margin-bottom:6px;font-size:13px;color:var(--accent)">📖 作者官方安装与打开步骤（提取自插件 README）：</div>
+         <div style="font-size:12.5px">${renderMarkdown(it.activation.readmeSnippet)}</div>
+       </div>`
+    : "";
+  state.modal = {
+    title: `🎉 安装成功：${it.displayName}`,
+    loading: false,
+    customHtml: `
+      <div style="padding:4px 0">
+        <div style="padding:12px 14px;border-radius:8px;background:var(--bg-elevated);border:1px solid var(--border-col);margin-bottom:14px">
+          <div style="font-weight:700;margin-bottom:8px;font-size:13.5px">💡 接下来请按以下步骤启用：</div>
+          <ul style="margin:0;padding-left:18px;line-height:1.65">${stepsHtml}</ul>
+        </div>
+        ${authorGuideHtml}
+        <div class="muted" style="font-size:12px;margin-bottom:14px">
+          安装位置：<code>${escapeHtml(it.path)}</code>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" data-open-folder="${escapeHtml(
+            it.openFolderPath || it.path
+          )}">
+            📂 ${it.components?.externalScripts?.length ? "打开独立安装器目录" : "在资源管理器打开目录"}
+          </button>
+          <button class="btn" data-local-doc="${escapeHtml(it.path)}" data-doc-title="${escapeHtml(
+      it.displayName
+    )}">
+            📄 查看完整说明文档 (README)
+          </button>
+          <button class="btn" data-goto-installed="1">
+            🧩 查看已安装列表
+          </button>
+        </div>
+      </div>
+    `,
+  };
+}
+
+function readUploadFileAsBase64(file) {
+  if (!file) return;
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith(".zip") && !lower.endsWith(".md")) {
+    showToast("仅支持上传 .zip 扩展压缩包或 SKILL.md 技能文件", "error");
+    return;
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    showToast("单个上传文件最大支持 25 MB", "error");
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const resStr = typeof reader.result === "string" ? reader.result : "";
+    const base64 = resStr.includes(",") ? resStr.split(",")[1] : resStr;
+    state.uploadFile = {
+      fileName: file.name,
+      fileSize: file.size,
+      dataBase64: base64,
+    };
+    const fileZone = document.getElementById("upload-file-status-zone");
+    if (fileZone) fileZone.innerHTML = renderUploadFileStatusHtml();
+    showToast(`已载入本地文件：${file.name}`, "info");
+  };
+  reader.onerror = () => showToast("读取本地文件失败", "error");
+  reader.readAsDataURL(file);
+}
+
+async function triggerLocalUploadInstall() {
+  if (state.uploadingLocal) return;
+  const dirInp = document.getElementById("upload-local-dir");
+  const kindSel = document.getElementById("upload-kind-select");
+  const slugInp = document.getElementById("upload-slug-input");
+  const riskChk = document.getElementById("upload-allow-risk");
+
+  if (dirInp) state.uploadLocalDir = dirInp.value;
+  if (kindSel) state.uploadKind = kindSel.value;
+  if (slugInp) state.uploadSlug = slugInp.value;
+  if (riskChk) state.uploadAllowRisk = Boolean(riskChk.checked);
+
+  if (!state.uploadFile && !state.uploadLocalDir.trim()) {
+    showToast("请先拖拽/选择 .zip 或 SKILL.md 文件，或填写本地扩展目录路径", "error");
+    return;
+  }
+
+  state.uploadingLocal = true;
+  const btn = document.getElementById("btn-run-local-upload");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在安检并导入安装...";
+  }
+  try {
+    const res = await bridge.callTool("mp_upload_local", {
+      fileName: state.uploadFile?.fileName || "",
+      dataBase64: state.uploadFile?.dataBase64 || "",
+      localDirPath: state.uploadFile ? "" : state.uploadLocalDir.trim(),
+      installKind: state.uploadKind,
+      scope: state.installScope,
+      targetSlug: state.uploadSlug.trim(),
+      allowHighRisk: state.uploadAllowRisk,
+    });
+    if (Array.isArray(res.installed)) state.installed = res.installed;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    state.uploadFile = null;
+    showToast(res.message || "本地扩展安装成功！", "success");
+    if (res.installedItem) {
+      openPostInstallModal(res.installedItem);
+    }
+    renderApp();
+  } catch (err) {
+    showToast(err.message, "error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⚡ 立即导入并安装到反重力";
+    }
+  } finally {
+    state.uploadingLocal = false;
+  }
+}
+
+function syncSubmissionFormFromDom() {
+  const repoEl = document.getElementById("sub-repo-input");
+  const subEl = document.getElementById("sub-subpath-input");
+  const titleEl = document.getElementById("sub-title-input");
+  const descEl = document.getElementById("sub-desc-input");
+  const catEl = document.getElementById("sub-cat-select");
+  const kindEl = document.getElementById("sub-kind-select");
+  if (repoEl) state.subRepoInput = repoEl.value;
+  if (subEl) state.subSubpath = subEl.value;
+  if (titleEl) state.subTitle = titleEl.value;
+  if (descEl) state.subDesc = descEl.value;
+  if (catEl) state.subCategory = catEl.value;
+  if (kindEl) state.subKind = kindEl.value;
+}
+
+async function runPrepareSubmission() {
+  if (state.subLoading) return;
+  syncSubmissionFormFromDom();
+  if (!state.subRepoInput.trim()) {
+    showToast("请先输入要投稿的 GitHub 仓库地址（例如 owner/repo）", "error");
+    return;
+  }
+  state.subLoading = true;
+  state.subSubmittedResult = null;
+  const zone = document.getElementById("submission-preview-zone");
+  if (zone) zone.innerHTML = `<div class="preview-card-shell muted">⏳ 正在连接 GitHub 扫描仓库结构与执行四级安全预审...</div>`;
+  try {
+    const res = await bridge.callTool("mp_prepare_submission", {
+      repoInput: state.subRepoInput.trim(),
+      subpath: state.subSubpath.trim(),
+      displayName: state.subTitle.trim(),
+      description: state.subDesc.trim(),
+      category: state.subCategory,
+      kind: state.subKind,
+    });
+    state.subPrepared = res;
+    if (zone) zone.innerHTML = renderSubmissionPreviewZoneHtml();
+    showToast(
+      res.canAutoPublish
+        ? "✅ 静态安检通过！可一键提交上架全网公共广场"
+        : "🛑 检测到高危脚本特征，无法自动上架公共广场",
+      res.canAutoPublish ? "success" : "error"
+    );
+  } catch (err) {
+    state.subPrepared = null;
+    if (zone) zone.innerHTML = `<div class="preview-card-shell" style="border-color:var(--red);color:var(--red)">❌ 预检失败：${escapeHtml(err.message)}</div>`;
+    showToast(err.message, "error");
+  } finally {
+    state.subLoading = false;
+  }
+}
+
+async function runSubmitToCommunity(localOnly = false) {
+  if (state.subLoading) return;
+  syncSubmissionFormFromDom();
+  if (!state.subRepoInput.trim()) {
+    showToast("请先填写要投稿的 GitHub 仓库地址", "error");
+    return;
+  }
+  state.subLoading = true;
+  const zone = document.getElementById("submission-preview-zone");
+  if (zone) zone.innerHTML = `<div class="preview-card-shell muted">⏳ 正在执行静态安全校验并提交收录...</div>`;
+  try {
+    const res = await bridge.callTool("mp_submit_community", {
+      repoInput: state.subRepoInput.trim(),
+      subpath: state.subSubpath.trim(),
+      displayName: state.subTitle.trim(),
+      description: state.subDesc.trim(),
+      category: state.subCategory,
+      kind: state.subKind,
+      localOnly,
+      openBrowser: !localOnly,
+    });
+    if (res.catalogPage) applyCatalogPage(res.catalogPage);
+    if (res.stats) state.catalogStats = { ...state.catalogStats, ...res.stats };
+    state.subPrepared = { entry: res.entry, canAutoPublish: true };
+    state.subSubmittedResult = res;
+    const tabCnt = document.getElementById("tab-count-featured");
+    if (tabCnt) tabCnt.textContent = String(state.catalogStats.total);
+    if (zone) zone.innerHTML = renderSubmissionPreviewZoneHtml();
+    showToast(res.message || "投稿提交成功！", "success");
+  } catch (err) {
+    if (zone) zone.innerHTML = `<div class="preview-card-shell" style="border-color:var(--red);color:var(--red)">❌ 提交失败：${escapeHtml(err.message)}</div>`;
+    showToast(err.message, "error");
+  } finally {
+    state.subLoading = false;
+  }
+}
 
 function formatSyncTime(isoStr) {
   if (!isoStr) return "待首次同步";
@@ -378,50 +609,8 @@ async function triggerInstall({ repoInput, subpath = "", installKind = "auto", t
     if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
     if (res.rateLimit) state.rateLimit = res.rateLimit;
     showToast(res.message || "安装成功！", "success");
-
-    // Show interactive Post-Install Activation Guide Modal so users immediately know how to use/open it!
     if (res.installedItem) {
-      const it = res.installedItem;
-      const stepsHtml = (it.activation?.steps || [])
-        .map((s) => `<li style="margin-bottom:8px">${escapeHtml(s)}</li>`)
-        .join("");
-      const authorGuideHtml = it.activation?.readmeSnippet
-        ? `<div style="padding:12px 14px;border-radius:8px;background:var(--bg-main);border:1px solid var(--border-col);margin-bottom:14px">
-             <div style="font-weight:700;margin-bottom:6px;font-size:13px;color:var(--accent)">📖 作者官方安装与打开步骤（提取自插件 README）：</div>
-             <div style="font-size:12.5px">${renderMarkdown(it.activation.readmeSnippet)}</div>
-           </div>`
-        : "";
-      state.modal = {
-        title: `🎉 安装成功：${it.displayName}`,
-        loading: false,
-        customHtml: `
-          <div style="padding:4px 0">
-            <div style="padding:12px 14px;border-radius:8px;background:var(--bg-elevated);border:1px solid var(--border-col);margin-bottom:14px">
-              <div style="font-weight:700;margin-bottom:8px;font-size:13.5px">💡 接下来请按以下步骤启用：</div>
-              <ul style="margin:0;padding-left:18px;line-height:1.65">${stepsHtml}</ul>
-            </div>
-            ${authorGuideHtml}
-            <div class="muted" style="font-size:12px;margin-bottom:14px">
-              安装位置：<code>${escapeHtml(it.path)}</code>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="btn btn-primary" data-open-folder="${escapeHtml(
-                it.openFolderPath || it.path
-              )}">
-                📂 ${it.components?.externalScripts?.length ? "打开独立安装器目录" : "在资源管理器打开目录"}
-              </button>
-              <button class="btn" data-local-doc="${escapeHtml(it.path)}" data-doc-title="${escapeHtml(
-          it.displayName
-        )}">
-                📄 查看完整说明文档 (README)
-              </button>
-              <button class="btn" data-goto-installed="1">
-                🧩 查看已安装列表
-              </button>
-            </div>
-          </div>
-        `,
-      };
+      openPostInstallModal(res.installedItem);
     }
   } catch (err) {
     showToast(err.message, "error");
@@ -1225,6 +1414,217 @@ function renderInstalledTab() {
   `;
 }
 
+function renderUploadFileStatusHtml() {
+  if (!state.uploadFile) {
+    return `<div class="muted" style="font-size:12px">支持拖拽或点击选择 <code>.zip</code> 扩展压缩包、独立 <code>SKILL.md</code> 技能文件（≤ 25 MB）</div>`;
+  }
+  const kb = (state.uploadFile.fileSize / 1024).toFixed(1);
+  return `
+    <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:8px;background:var(--bg-card);border:1px solid var(--accent);margin-top:4px">
+      <span>📦 <strong>${escapeHtml(state.uploadFile.fileName)}</strong> (${kb} KB)</span>
+      <button class="btn btn-sm btn-danger" id="btn-clear-upload-file" type="button">✕ 移除</button>
+    </div>
+  `;
+}
+
+function renderSubmissionPreviewZoneHtml() {
+  const prep = state.subPrepared;
+  const subRes = state.subSubmittedResult;
+  if (!prep || !prep.entry) return "";
+  const it = prep.entry;
+  const secFindings = (prep.security?.findings || [])
+    .map((f) => `<li>${escapeHtml(f)}</li>`)
+    .join("");
+
+  const submittedBanner = subRes
+    ? `<div style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid var(--green)">
+         <div style="font-weight:700;color:var(--green);margin-bottom:4px">✅ ${escapeHtml(
+           subRes.message || "提交完成"
+         )}</div>
+         ${
+           subRes.issueHtmlUrl || subRes.issueUrl
+             ? `<div style="margin-top:6px">
+                  <button class="btn btn-sm btn-primary" data-ext-url="${escapeHtml(
+                    subRes.issueHtmlUrl || subRes.issueUrl
+                  )}">🔗 在浏览器查看 / 确认 GitHub 投稿单 →</button>
+                </div>`
+             : ""
+         }
+       </div>`
+    : "";
+
+  return `
+    <div class="preview-card-shell">
+      ${submittedBanner}
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">
+        <div style="font-weight:700;font-size:14px">
+          ${it.kind === "skill" ? "📘" : "🔌"} ${escapeHtml(it.displayName)}
+        </div>
+        <div>
+          ${riskBadgeHtml(it.riskTier)}
+          <span class="tag">${it.kind === "skill" ? "独立 Skill" : "反重力插件"}</span>
+          <span class="tag">★ ${formatStars(it.stars)}</span>
+        </div>
+      </div>
+      <div style="font-size:12.5px;margin-bottom:8px">${escapeHtml(it.description)}</div>
+      <div class="muted" style="font-size:11.5px">
+        仓库标识：<code>${escapeHtml(it.repoId)}${it.subpath ? "#" + escapeHtml(it.subpath) : ""}</code>
+        · 自动上架资格：${
+          prep.canAutoPublish
+            ? '<strong style="color:var(--green)">✅ 通过静态安检，支持全自动合入公共源</strong>'
+            : '<strong style="color:var(--red)">🛑 含高危特征，无法上架公共源</strong>'
+        }
+      </div>
+      ${
+        secFindings
+          ? `<ul class="muted" style="margin:6px 0 0 0;padding-left:18px;font-size:11.5px">${secFindings}</ul>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function renderUploadTab() {
+  const catOptions = [
+    `<option value="all" ${state.subCategory === "all" ? "selected" : ""}>🤖 自动识别分类（推荐）</option>`,
+    ...state.categories
+      .filter((c) => c.id !== "all")
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.id)}" ${
+            state.subCategory === c.id ? "selected" : ""
+          }>${escapeHtml(c.label)}</option>`
+      ),
+  ].join("");
+
+  return `
+    <div class="upload-grid">
+      <!-- Left Card: Local Upload & Direct Install -->
+      <div class="inspect-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <h3 style="margin:0">📦 本地扩展包 / 文件夹导入安装</h3>
+          <span class="tag badge-green">自动适配 + 侧边栏挂载</span>
+        </div>
+        <p class="muted" style="font-size:12.5px;margin:0 0 12px 0">
+          支持将自己编写或从外部下载的本地 <code>.zip</code> 压缩包、单个 <code>SKILL.md</code> 文件或本地工程文件夹一键导入反重力，自带四级静态安全预审。
+        </p>
+
+        <input id="local-upload-file-input" type="file" accept=".zip,.md" style="display:none" />
+        <div id="local-upload-dropzone" class="dropzone">
+          <div class="dropzone-icon">📥</div>
+          <div class="dropzone-title">点击选择文件，或将 .zip / SKILL.md 直接拖拽到此处</div>
+          <div id="upload-file-status-zone">${renderUploadFileStatusHtml()}</div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">或者：直接填写本机文件夹 / 压缩包绝对路径</label>
+          <input id="upload-local-dir" class="search-input" style="width:100%" type="text" autocomplete="off"
+            placeholder="例如 D:\\my-plugins\\my-antigravity-plugin"
+            value="${escapeHtml(state.uploadLocalDir)}" />
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+          <div>
+            <label class="form-label">安装类型</label>
+            <select id="upload-kind-select" class="scope-select" style="width:100%;padding:7px 10px">
+              <option value="auto" ${state.uploadKind === "auto" ? "selected" : ""}>自动识别（推荐）</option>
+              <option value="plugin" ${state.uploadKind === "plugin" ? "selected" : ""}>作为反重力插件 (Plugin)</option>
+              <option value="skill" ${state.uploadKind === "skill" ? "selected" : ""}>作为独立技能 (SKILL.md)</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label">自定义目录标识（选填）</label>
+            <input id="upload-slug-input" class="search-input" style="width:100%" type="text" autocomplete="off"
+              placeholder="默认根据包名自动生成" value="${escapeHtml(state.uploadSlug)}" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px">
+            <input id="upload-allow-risk" type="checkbox" ${state.uploadAllowRisk ? "checked" : ""} />
+            <span>我确认该本地自研包安全，允许导入含高风险命令特征的脚本</span>
+          </label>
+        </div>
+
+        <button class="btn btn-primary" id="btn-run-local-upload" style="width:100%" ${
+          state.uploadingLocal ? "disabled" : ""
+        }>
+          ${state.uploadingLocal ? "⏳ 正在安检并导入安装..." : "⚡ 立即导入并安装到反重力"}
+        </button>
+      </div>
+
+      <!-- Right Card: Public Community Submission (Auto-Audit & Auto-Merge) -->
+      <div class="inspect-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <h3 style="margin:0">🌍 投稿开源扩展到全网「扩展广场」</h3>
+          <span class="tag badge-blue">🤖 静态安检全自动合入</span>
+        </div>
+        <p class="muted" style="font-size:12.5px;margin:0 0 12px 0">
+          把你开发的反重力插件或 <code>SKILL.md</code> 技能分享给所有用户！提交后本机立即生效，并由开源仓库 <strong>GitHub Actions 自动静态安检</strong>（无高危脚本即免人工自动合入云端公共源）。
+        </p>
+
+        <div class="form-group">
+          <label class="form-label">GitHub 公开仓库地址（必填）</label>
+          <input id="sub-repo-input" class="search-input" style="width:100%" type="text" autocomplete="off"
+            placeholder="例如 yourname/my-antigravity-plugin 或完整 https://github.com/... 链接"
+            value="${escapeHtml(state.subRepoInput)}" />
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+          <div>
+            <label class="form-label">子目录路径（多套件仓库选填）</label>
+            <input id="sub-subpath-input" class="search-input" style="width:100%" type="text" autocomplete="off"
+              placeholder="根目录留空；如 skills/my-skill" value="${escapeHtml(state.subSubpath)}" />
+          </div>
+          <div>
+            <label class="form-label">扩展类型与所属分类</label>
+            <div style="display:flex;gap:6px">
+              <select id="sub-kind-select" class="scope-select" style="padding:7px 8px">
+                <option value="auto" ${state.subKind === "auto" ? "selected" : ""}>自动</option>
+                <option value="plugin" ${state.subKind === "plugin" ? "selected" : ""}>插件</option>
+                <option value="skill" ${state.subKind === "skill" ? "selected" : ""}>Skill</option>
+              </select>
+              <select id="sub-cat-select" class="scope-select" style="flex:1;padding:7px 8px">
+                ${catOptions}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">中文展示名称（选填，留空自动提取）</label>
+          <input id="sub-title-input" class="search-input" style="width:100%" type="text" autocomplete="off"
+            placeholder="例如：反重力智能文档助手" value="${escapeHtml(state.subTitle)}" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">中文功能简介（选填，留空自动提取并翻译中文）</label>
+          <input id="sub-desc-input" class="search-input" style="width:100%" type="text" autocomplete="off"
+            placeholder="一句话介绍核心功能与使用场景（不超过 200 字）" value="${escapeHtml(state.subDesc)}" />
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btn-prepare-submission" type="button" ${state.subLoading ? "disabled" : ""}>
+            🔍 静态安检并预览卡片
+          </button>
+          <button class="btn btn-primary" id="btn-submit-community" type="button" ${
+            state.subLoading ? "disabled" : ""
+          }>
+            🚀 一键投稿至全网公共广场
+          </button>
+          <button class="btn" id="btn-submit-local-only" type="button" title="仅加入当前电脑的扩展广场列表" ${
+            state.subLoading ? "disabled" : ""
+          }>
+            📌 仅收录至本机
+          </button>
+        </div>
+
+        <div id="submission-preview-zone">${renderSubmissionPreviewZoneHtml()}</div>
+      </div>
+    </div>
+  `;
+}
+
 function renderSettingsTab() {
   const rl = state.rateLimit;
   const quotaStr =
@@ -1340,6 +1740,7 @@ function renderApp() {
   if (state.activeTab === "featured") tabBody = renderFeaturedTab();
   else if (state.activeTab === "search") tabBody = renderSearchTab();
   else if (state.activeTab === "inspect") tabBody = renderInspectTab();
+  else if (state.activeTab === "upload") tabBody = renderUploadTab();
   else if (state.activeTab === "installed") tabBody = renderInstalledTab();
   else if (state.activeTab === "settings") tabBody = renderSettingsTab();
 
@@ -1383,6 +1784,9 @@ function renderApp() {
           </button>
           <button class="nav-tab ${state.activeTab === "inspect" ? "active" : ""}" data-tab="inspect">
             📦 仓库解析直装
+          </button>
+          <button class="nav-tab ${state.activeTab === "upload" ? "active" : ""}" data-tab="upload">
+            📤 上传与投稿
           </button>
           <button class="nav-tab ${state.activeTab === "installed" ? "active" : ""}" data-tab="installed">
             🧩 已安装管理 <span id="tab-count-installed" class="tab-count">${state.installed.length}</span>
@@ -1486,10 +1890,47 @@ function attachGlobalListeners() {
     } else if (t.id === "gh-sort-select") {
       state.searchSort = t.value;
       runGitHubSearch(1);
+    } else if (t.id === "local-upload-file-input") {
+      const f = t.files?.[0];
+      if (f) readUploadFileAsBase64(f);
+      t.value = "";
+    }
+  });
+
+  document.addEventListener("dragover", (e) => {
+    const dz = e.target?.closest?.("#local-upload-dropzone");
+    if (dz) {
+      e.preventDefault();
+      dz.classList.add("drag-active");
+    }
+  });
+
+  document.addEventListener("dragleave", (e) => {
+    const dz = e.target?.closest?.("#local-upload-dropzone");
+    if (dz && !dz.contains(e.relatedTarget)) {
+      dz.classList.remove("drag-active");
+    }
+  });
+
+  document.addEventListener("drop", (e) => {
+    const dz = e.target?.closest?.("#local-upload-dropzone");
+    if (dz) {
+      e.preventDefault();
+      dz.classList.remove("drag-active");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) readUploadFileAsBase64(f);
     }
   });
 
   document.addEventListener("click", async (e) => {
+    if (
+      e.target?.closest?.("#local-upload-dropzone") &&
+      !e.target?.closest?.("#btn-clear-upload-file")
+    ) {
+      const fileInp = document.getElementById("local-upload-file-input");
+      if (fileInp) fileInp.click();
+      return;
+    }
     const target = e.target.closest("button, a");
     if (!target) {
       if (e.target?.id === "modal-backdrop") {
@@ -1531,6 +1972,33 @@ function attachGlobalListeners() {
 
     if (target.id === "sync-cloud-btn") {
       await syncCloudRegistry();
+      return;
+    }
+
+    if (target.id === "btn-clear-upload-file") {
+      state.uploadFile = null;
+      const fileZone = document.getElementById("upload-file-status-zone");
+      if (fileZone) fileZone.innerHTML = renderUploadFileStatusHtml();
+      return;
+    }
+
+    if (target.id === "btn-run-local-upload") {
+      await triggerLocalUploadInstall();
+      return;
+    }
+
+    if (target.id === "btn-prepare-submission") {
+      await runPrepareSubmission();
+      return;
+    }
+
+    if (target.id === "btn-submit-community") {
+      await runSubmitToCommunity(false);
+      return;
+    }
+
+    if (target.id === "btn-submit-local-only") {
+      await runSubmitToCommunity(true);
       return;
     }
 

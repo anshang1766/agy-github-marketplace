@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import zlib from "node:zlib";
 import { parseGitHubInput } from "./github-client.mjs";
 import {
   getCustomizationPaths,
@@ -843,4 +844,456 @@ export async function openLocalExtensionFolder({ itemPath, workspaceRoot = "" })
     path: resolved,
     message: `已在资源管理器中打开目录: ${resolved}`,
   };
+}
+
+const LOCAL_HIGH_RISK_PATTERNS = [
+  { re: /curl\s+[^\n|]+\|\s*(?:ba)?sh/i, label: "远程脚本管道执行 (curl | sh)" },
+  { re: /wget\s+[^\n|]+\|\s*(?:ba)?sh/i, label: "远程脚本管道执行 (wget | sh)" },
+  { re: /Invoke-Expression|\biex\s*\(/i, label: "PowerShell 动态代码执行 (Invoke-Expression)" },
+  { re: /powershell[^\n]*\s-(?:enc|encodedcommand)\s+[A-Za-z0-9+/=]{24,}/i, label: "PowerShell Base64 编码命令执行" },
+  { re: /eval\s*\(\s*atob\s*\(/i, label: "Base64 混淆脚本执行 (eval/atob)" },
+];
+
+/**
+ * Pure Node.js Central-Directory ZIP extractor with strict Zip-Slip path traversal protection.
+ */
+export async function extractZipBufferSafe(zipBuf, destRoot) {
+  const resolvedRoot = path.resolve(destRoot);
+  await fs.mkdir(resolvedRoot, { recursive: true });
+
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 from tail of buffer
+  let eocdOffset = -1;
+  const minEocd = Math.max(0, zipBuf.length - 65558);
+  for (let i = zipBuf.length - 22; i >= minEocd; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("无效的 .zip 压缩包文件（未找到 ZIP 目录索引）。");
+  }
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+  if (cdOffset === 0xffffffff || totalEntries === 0xffff) {
+    throw new Error("暂不支持超大 ZIP64 归档，请上传常规插件/技能压缩包（≤ 25 MB）。");
+  }
+
+  let ptr = cdOffset;
+  let extractedFiles = 0;
+
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (ptr + 46 > zipBuf.length || zipBuf.readUInt32LE(ptr) !== 0x02014b50) {
+      break;
+    }
+    const flags = zipBuf.readUInt16LE(ptr + 8);
+    const method = zipBuf.readUInt16LE(ptr + 10);
+    const compSize = zipBuf.readUInt32LE(ptr + 20);
+    const uncompSize = zipBuf.readUInt32LE(ptr + 24);
+    const nameLen = zipBuf.readUInt16LE(ptr + 28);
+    const extraLen = zipBuf.readUInt16LE(ptr + 30);
+    const commentLen = zipBuf.readUInt16LE(ptr + 32);
+    const localHeaderOffset = zipBuf.readUInt32LE(ptr + 42);
+
+    const isUtf8 = Boolean(flags & 0x0800);
+    const rawName = zipBuf
+      .subarray(ptr + 46, ptr + 46 + nameLen)
+      .toString(isUtf8 ? "utf8" : "utf8")
+      .replace(/\\/g, "/");
+
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    // Skip macOS metadata, .git internals, and empty names
+    if (
+      !rawName ||
+      rawName.startsWith("__MACOSX/") ||
+      rawName.includes("/__MACOSX/") ||
+      rawName.startsWith(".git/") ||
+      rawName.includes("/.git/") ||
+      rawName.endsWith("/.DS_Store") ||
+      rawName === ".DS_Store"
+    ) {
+      continue;
+    }
+
+    const cleanRel = rawName.replace(/^\/+/, "");
+    const targetPath = path.resolve(resolvedRoot, cleanRel);
+    const normRoot = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
+    const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+    if (!normTarget.startsWith(normRoot + path.sep) && normTarget !== normRoot) {
+      throw new Error(`压缩包包含越界路径，已安全拦截: ${rawName}`);
+    }
+
+    if (rawName.endsWith("/")) {
+      await fs.mkdir(targetPath, { recursive: true });
+      continue;
+    }
+
+    if (uncompSize > 30 * 1024 * 1024) {
+      throw new Error(`压缩包内单文件体积过大 (>30MB): ${rawName}`);
+    }
+
+    if (localHeaderOffset + 30 > zipBuf.length || zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`压缩包文件头损坏: ${rawName}`);
+    }
+    const lhNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+    const lhExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    const compSlice = zipBuf.subarray(dataStart, dataStart + compSize);
+
+    let fileData;
+    if (method === 0) {
+      fileData = compSlice;
+    } else if (method === 8) {
+      fileData = zlib.inflateRawSync(compSlice);
+    } else {
+      throw new Error(`不支持的 ZIP 压缩算法 (method=${method}): ${rawName}`);
+    }
+
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(targetPath, fileData);
+    extractedFiles++;
+  }
+
+  if (extractedFiles === 0) {
+    throw new Error("压缩包内没有找到任何有效文件。");
+  }
+  return extractedFiles;
+}
+
+/**
+ * Static 4-tier security auditor for local directories & uploaded packages.
+ */
+export async function auditLocalDirectorySecurity(rootDir) {
+  const findings = [];
+  let hasHighRisk = false;
+  let hasScripts = false;
+  let hasMcp = false;
+  let hasSidecar = false;
+
+  async function walk(dir, depth = 0) {
+    if (depth > 6) return;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (ent.name === "node_modules" || ent.name === ".git") continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === "sidecars") hasSidecar = true;
+        await walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        if (ent.name === "mcp_config.json" || ent.name === ".mcp.json") hasMcp = true;
+        if (ent.name === "hooks.json" || /\.(?:sh|ps1|bat|cmd)$/i.test(ent.name)) {
+          hasScripts = true;
+        }
+        if (/\.(?:sh|ps1|bat|cmd|js|mjs|cjs|py|json|md)$/i.test(ent.name)) {
+          const stat = await fs.stat(full).catch(() => null);
+          if (stat && stat.size <= 512 * 1024) {
+            const txt = await fs.readFile(full, "utf8").catch(() => "");
+            for (const pat of LOCAL_HIGH_RISK_PATTERNS) {
+              if (pat.re.test(txt)) {
+                hasHighRisk = true;
+                findings.push(`${ent.name}: ${pat.label}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  await walk(rootDir);
+  const riskTier = hasHighRisk
+    ? "red"
+    : hasScripts
+    ? "yellow"
+    : hasMcp || hasSidecar
+    ? "blue"
+    : "green";
+
+  return { riskTier, findings: [...new Set(findings)].slice(0, 8), hasMcp, hasSidecar, hasScripts };
+}
+
+/**
+ * Unwraps single outer wrapper folder (e.g. `my-plugin-main/`) inside extracted ZIP archives.
+ */
+async function unwrapSingleRootFolder(dir) {
+  for (let round = 0; round < 3; round++) {
+    const entries = (await fs.readdir(dir, { withFileTypes: true })).filter(
+      (e) => e.name !== ".DS_Store" && e.name !== "__MACOSX"
+    );
+    if (entries.length === 1 && entries[0].isDirectory()) {
+      const innerDir = path.join(dir, entries[0].name);
+      const tmpSwap = `${dir}-unwrap-${round}`;
+      await fs.rename(innerDir, tmpSwap);
+      await removeDirSafe(dir);
+      await fs.rename(tmpSwap, dir);
+    } else {
+      break;
+    }
+  }
+}
+
+/**
+ * Installs an extension directly from a user-uploaded `.zip` archive, standalone `SKILL.md` file,
+ * or a local folder path on disk!
+ */
+export async function installFromLocalUpload({
+  store,
+  fileName = "",
+  dataBase64 = "",
+  localDirPath = "",
+  installKind = "auto", // "auto" | "plugin" | "skill"
+  scope = "",
+  targetSlug = "",
+  workspaceRoot = "",
+  allowHighRisk = false,
+}) {
+  const effectiveScope = scope || store.getSettings().defaultScope || "global";
+  if (effectiveScope === "workspace" && !workspaceRoot) {
+    throw new Error("当前会话没有活动工作区，请选择「全局安装 (Global)」。");
+  }
+
+  const hasFilePayload = Boolean(fileName && dataBase64);
+  const hasDirInput = Boolean(localDirPath && localDirPath.trim());
+  if (!hasFilePayload && !hasDirInput) {
+    throw new Error("请选择要上传的 .zip / SKILL.md 文件，或填写有效的本地文件夹路径。");
+  }
+
+  const tempBase = path.join(
+    os.tmpdir(),
+    `agy-market-upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const stagingDir = path.join(tempBase, "staged");
+  await fs.mkdir(stagingDir, { recursive: true });
+
+  try {
+    let inferredName = "custom-extension";
+    let originLabel = "local-upload";
+
+    if (hasFilePayload) {
+      const cleanPayload = String(dataBase64).replace(/^data:[^;]+;base64,/, "");
+      if (cleanPayload.length > 36 * 1024 * 1024) {
+        throw new Error("上传文件体积超过上限（最大支持 25 MB）。");
+      }
+      const buf = Buffer.from(cleanPayload, "base64");
+      const baseExt = path.extname(fileName).toLowerCase();
+      const stem = path.basename(fileName, baseExt);
+
+      if (baseExt === ".md") {
+        const mdText = buf.toString("utf8");
+        const { attributes } = parseFrontmatter(mdText);
+        inferredName = attributes.name || (stem.toLowerCase() === "skill" ? "custom-skill" : stem);
+        await fs.writeFile(path.join(stagingDir, "SKILL.md"), mdText, "utf8");
+        originLabel = `upload:${fileName}`;
+      } else if (baseExt === ".zip") {
+        inferredName = stem.replace(/-(?:main|master|latest)$/i, "") || "uploaded-extension";
+        await extractZipBufferSafe(buf, stagingDir);
+        await unwrapSingleRootFolder(stagingDir);
+        originLabel = `upload:${fileName}`;
+      } else {
+        throw new Error(`不支持的文件格式「${baseExt || fileName}」：请上传 .zip 压缩包或 SKILL.md 文件。`);
+      }
+    } else {
+      const resolvedSrc = path.resolve(localDirPath.trim());
+      if (!existsSync(resolvedSrc)) {
+        throw new Error(`本地路径不存在: ${resolvedSrc}`);
+      }
+      const st = await fs.stat(resolvedSrc);
+      if (st.isFile() && /\.md$/i.test(resolvedSrc)) {
+        const mdText = await fs.readFile(resolvedSrc, "utf8");
+        const { attributes } = parseFrontmatter(mdText);
+        inferredName = attributes.name || path.basename(path.dirname(resolvedSrc)) || "local-skill";
+        await fs.writeFile(path.join(stagingDir, "SKILL.md"), mdText, "utf8");
+      } else if (st.isFile() && /\.zip$/i.test(resolvedSrc)) {
+        const buf = await fs.readFile(resolvedSrc);
+        inferredName = path.basename(resolvedSrc, ".zip").replace(/-(?:main|master)$/i, "");
+        await extractZipBufferSafe(buf, stagingDir);
+        await unwrapSingleRootFolder(stagingDir);
+      } else if (st.isDirectory()) {
+        inferredName = path.basename(resolvedSrc);
+        await fs.cp(resolvedSrc, stagingDir, {
+          recursive: true,
+          filter: (src) => {
+            const bn = path.basename(src);
+            return bn !== ".git" && bn !== "node_modules";
+          },
+        });
+      } else {
+        throw new Error("请提供本地扩展文件夹路径，或 .zip / SKILL.md 文件路径。");
+      }
+      originLabel = `local-path:${resolvedSrc}`;
+    }
+
+    // Run static 4-tier security scan BEFORE installing
+    const secAudit = await auditLocalDirectorySecurity(stagingDir);
+    if (secAudit.riskTier === "red" && !allowHighRisk) {
+      throw new Error(
+        `静态安全预审拦截：检测到高危脚本特征（${secAudit.findings.join(
+          "；"
+        )}）。若确认该本地包来源可信，请勾选「允许导入含风险特征的本地包」后重试。`
+      );
+    }
+
+    // Auto-resolve plugin vs skill
+    let resolvedKind = installKind;
+    if (resolvedKind === "auto") {
+      const hasPluginManifest =
+        existsSync(path.join(stagingDir, "plugin.json")) ||
+        existsSync(path.join(stagingDir, ".antigravity-plugin", "plugin.json")) ||
+        existsSync(path.join(stagingDir, ".claude-plugin", "plugin.json")) ||
+        existsSync(path.join(stagingDir, "gemini-extension.json")) ||
+        existsSync(path.join(stagingDir, "mcp_config.json")) ||
+        existsSync(path.join(stagingDir, ".mcp.json")) ||
+        existsSync(path.join(stagingDir, "sidecars"));
+      const hasRootSkill = existsSync(path.join(stagingDir, "SKILL.md")) && !hasPluginManifest;
+      resolvedKind = hasRootSkill ? "skill" : "plugin";
+    }
+
+    const slug = sanitizeSlug(targetSlug || inferredName);
+    if (resolvedKind === "plugin" && slug === SELF_PLUGIN_NAME) {
+      throw new Error(`名称 "${SELF_PLUGIN_NAME}" 为当前市场插件保留名称，请更换标识名。`);
+    }
+
+    let finalSlug = slug;
+    if (resolvedKind === "skill") {
+      if (!existsSync(path.join(stagingDir, "SKILL.md"))) {
+        const nested = await findLocalSkillFiles(stagingDir, 3);
+        if (nested.length === 1) {
+          const nestedDir = path.dirname(nested[0]);
+          const subTmp = `${stagingDir}-skill-inner`;
+          await fs.cp(nestedDir, subTmp, { recursive: true });
+          await removeDirSafe(stagingDir);
+          await fs.rename(subTmp, stagingDir);
+        } else {
+          throw new Error(
+            nested.length > 1
+              ? `压缩包内包含 ${nested.length} 个子技能，请选择「作为插件整包安装」以打包全部技能。`
+              : "未在上传包中找到 SKILL.md，无法作为独立技能安装。"
+          );
+        }
+      }
+      await ensureValidSkillMarkdown(stagingDir, slug, `本地导入技能 (${slug})`);
+    } else {
+      const normalizedManifest = await normalizePluginStagingDir(stagingDir, {
+        slug,
+        repoMeta: {
+          name: slug,
+          full_name: `local/${slug}`,
+          description: `用户本地上传扩展 (${fileName || path.basename(localDirPath || slug)})`,
+          owner: { login: "local-user" },
+          html_url: "",
+        },
+        subpath: "",
+      });
+      if (normalizedManifest?.name && normalizedManifest.name !== SELF_PLUGIN_NAME && !targetSlug) {
+        finalSlug = sanitizeSlug(normalizedManifest.name);
+      }
+
+      const pkgJsonPath = path.join(stagingDir, "package.json");
+      if (
+        store.getSettings().autoInstallDeps !== false &&
+        existsSync(pkgJsonPath) &&
+        !existsSync(path.join(stagingDir, "node_modules"))
+      ) {
+        try {
+          const pkg = JSON.parse(await fs.readFile(pkgJsonPath, "utf8"));
+          if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+            await runNpmCommand(
+              ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+              { cwd: stagingDir, timeout: 90_000 }
+            );
+          }
+        } catch (depErr) {
+          console.error(`[agy-market] Warning: npm install in ${finalSlug} failed:`, depErr.message);
+        }
+      }
+    }
+
+    const sourceMeta = {
+      repoId: "",
+      sourceType: "local-upload",
+      origin: originLabel,
+      installKind: resolvedKind,
+      riskTier: secAudit.riskTier,
+      installedAt: new Date().toISOString(),
+    };
+    await fs.writeFile(
+      path.join(stagingDir, SOURCE_META_FILE),
+      JSON.stringify(sourceMeta, null, 2),
+      "utf8"
+    );
+
+    const paths = getCustomizationPaths(workspaceRoot);
+    const bucket = effectiveScope === "workspace" ? paths.workspace : paths.global;
+    const enabledRoot = resolvedKind === "skill" ? bucket.skillsEnabled : bucket.pluginsEnabled;
+    const disabledRoot = resolvedKind === "skill" ? bucket.skillsDisabled : bucket.pluginsDisabled;
+    await fs.mkdir(enabledRoot, { recursive: true });
+
+    const destDir = path.join(enabledRoot, finalSlug);
+    const disabledTwin = path.join(disabledRoot, finalSlug);
+    await removeDirSafe(disabledTwin).catch(() => {});
+
+    try {
+      await removeDirSafe(destDir);
+      await moveWithWindowsRetry(stagingDir, destDir);
+    } catch (lockErr) {
+      if (lockErr.code === "EBUSY" || lockErr.code === "EPERM" || lockErr.code === "EACCES") {
+        await fs.mkdir(destDir, { recursive: true });
+        await fs.cp(stagingDir, destDir, { recursive: true, force: true });
+      } else {
+        throw lockErr;
+      }
+    }
+
+    const hasMcp = resolvedKind === "plugin" && existsSync(path.join(destDir, "mcp_config.json"));
+    if (hasMcp) {
+      await notifyLanguageServerRefreshMcp();
+    }
+
+    if (resolvedKind === "plugin") {
+      try {
+        const rootEntries = await fs.readdir(destDir, { withFileTypes: true });
+        const hasExtInstaller = rootEntries.some(
+          (e) =>
+            e.isFile() &&
+            !(/uninstall|卸载/i.test(e.name)) &&
+            (/\.(?:bat|cmd|ps1)$/i.test(e.name) ||
+              /^(?:manage|setup|install|patch)\.(?:cjs|mjs|js)$/i.test(e.name))
+        );
+        if (hasExtInstaller) {
+          const extInstallerDir = path.join(
+            os.homedir(),
+            ".gemini",
+            "antigravity",
+            "plugin_data",
+            "agy-github-marketplace",
+            "external-installers",
+            finalSlug
+          );
+          await removeDirSafe(extInstallerDir).catch(() => {});
+          await fs.mkdir(extInstallerDir, { recursive: true });
+          await fs.cp(destDir, extInstallerDir, { recursive: true, force: true });
+        }
+      } catch {
+        // best effort
+      }
+    }
+
+    return {
+      ok: true,
+      kind: resolvedKind,
+      scope: effectiveScope,
+      slug: finalSlug,
+      destDir,
+      security: secAudit,
+      hasMcp,
+      message:
+        resolvedKind === "plugin"
+          ? `已成功导入并安装本地插件「${finalSlug}」到${effectiveScope === "global" ? "全局目录" : "当前工作区"}！`
+          : `已成功导入并安装本地技能「${finalSlug}」到${effectiveScope === "global" ? "全局技能库" : "当前工作区"}！`,
+    };
+  } finally {
+    await removeDirSafe(tempBase);
+  }
 }

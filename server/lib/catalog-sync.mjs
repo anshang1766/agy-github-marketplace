@@ -21,6 +21,9 @@ import { hasChinese } from "./translator.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SEED_PATH = path.resolve(__dirname, "../data/seed-catalog.json");
+const COMMUNITY_SEED_PATH = path.resolve(__dirname, "../data/community-submissions.json");
+const COMMUNITY_REPO_OWNER = "anshang1766";
+const COMMUNITY_REPO_NAME = "agy-github-marketplace";
 const LIVE_REGISTRY_URL = "https://domush.github.io/antigravity-plugin-registry/index.json";
 const LIVE_DENYLIST_URL = "https://domush.github.io/antigravity-plugin-registry/denylist.json";
 
@@ -121,15 +124,18 @@ export class CatalogRegistry {
     this.github = github;
     this._seedItems = [];
     this._overlayItems = [];
+    this._userCustomItems = [];
     this._items = [];
     this._lastSyncedAt = "";
     this._liveCachePath = "";
+    this._userCustomPath = "";
     this._syncInFlight = null;
     this._autoSyncTimer = null;
   }
 
   async init() {
     this._liveCachePath = path.join(this.store.dataDir, "live-registry-overlay.json");
+    this._userCustomPath = path.join(this.store.dataDir, "user-custom-catalog.json");
     let seedItems = [];
     if (existsSync(SEED_PATH)) {
       try {
@@ -138,6 +144,17 @@ export class CatalogRegistry {
         this._lastSyncedAt = parsed.generatedAt || "";
       } catch (err) {
         console.error("[agy-market] Failed reading seed-catalog.json:", err.message);
+      }
+    }
+
+    if (existsSync(COMMUNITY_SEED_PATH)) {
+      try {
+        const comm = JSON.parse(await fs.readFile(COMMUNITY_SEED_PATH, "utf8"));
+        if (Array.isArray(comm.items) && comm.items.length > 0) {
+          seedItems = [...comm.items, ...seedItems];
+        }
+      } catch {
+        // ignore
       }
     }
 
@@ -152,9 +169,37 @@ export class CatalogRegistry {
       }
     }
 
+    let customItems = [];
+    if (existsSync(this._userCustomPath)) {
+      try {
+        const parsed = JSON.parse(await fs.readFile(this._userCustomPath, "utf8"));
+        customItems = Array.isArray(parsed.items) ? parsed.items : [];
+      } catch {
+        // ignore
+      }
+    }
+
     this._seedItems = seedItems;
     this._overlayItems = overlayItems;
-    this._mergeItems(seedItems, overlayItems);
+    this._userCustomItems = customItems;
+    this._mergeItems(seedItems, [...overlayItems, ...customItems]);
+  }
+
+  async addUserSubmission(entry) {
+    const clean = sanitizeEntryBranding({ ...entry, userSubmitted: true, curated: true });
+    const filtered = this._userCustomItems.filter(
+      (x) => x.uid?.toLowerCase() !== clean.uid?.toLowerCase()
+    );
+    this._userCustomItems = [clean, ...filtered];
+    await fs
+      .writeFile(
+        this._userCustomPath,
+        JSON.stringify({ updatedAt: new Date().toISOString(), items: this._userCustomItems }, null, 2),
+        "utf8"
+      )
+      .catch(() => {});
+    this._mergeItems(this._seedItems, [...this._overlayItems, ...this._userCustomItems]);
+    return clean;
   }
 
   isSyncDue(maxAgeMs = AUTO_SYNC_INTERVAL_MS) {
@@ -380,6 +425,32 @@ export class CatalogRegistry {
 
     const needTranslation = [];
 
+    // 0. Pull live user-submitted extensions from official GitHub repo (`community-submissions.json`)
+    if (this.github) {
+      try {
+        const rawComm = await this.github.getFileText(
+          COMMUNITY_REPO_OWNER,
+          COMMUNITY_REPO_NAME,
+          "server/data/community-submissions.json",
+          "main"
+        );
+        const commJson = JSON.parse(rawComm);
+        if (Array.isArray(commJson.items)) {
+          for (const item of commJson.items) {
+            if (!item?.uid || !item?.repoId) continue;
+            if (blocked.has(item.repoId.toLowerCase())) continue;
+            const entry = sanitizeEntryBranding({ ...item, communitySubmitted: true });
+            discoveredMap.set(entry.uid.toLowerCase(), entry);
+            if (!hasChinese(entry.description)) {
+              needTranslation.push(entry);
+            }
+          }
+        }
+      } catch {
+        // Ignore if file not yet present or temporarily unreachable
+      }
+    }
+
     // 1. Upstream Public Plugin Registry
     for (const p of idx.plugins || []) {
       const repoId = p.id;
@@ -523,7 +594,7 @@ export class CatalogRegistry {
     const syncedAt = new Date().toISOString();
     this._lastSyncedAt = syncedAt;
     this._overlayItems = liveItems;
-    this._mergeItems(this._seedItems, liveItems);
+    this._mergeItems(this._seedItems, [...liveItems, ...this._userCustomItems]);
 
     await fs
       .writeFile(

@@ -1,18 +1,46 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { CatalogRegistry, MARKET_CATEGORIES } from "./catalog-sync.mjs";
 import { GitHubClient, parseGitHubInput } from "./github-client.mjs";
 import {
   installFromGitHub,
+  installFromLocalUpload,
   openLocalExtensionFolder,
   toggleLocalExtension,
   uninstallLocalExtension,
 } from "./installer.mjs";
 import { scanAllLocalExtensions } from "./local-scanner.mjs";
-import { inspectGitHubRepository } from "./repo-scanner.mjs";
+import { inspectGitHubRepository, sanitizeSlug } from "./repo-scanner.mjs";
 import { MarketplaceStore } from "./store.mjs";
 import { DescriptionTranslator, hasChinese } from "./translator.mjs";
+
+const execFileAsync = promisify(execFile);
+const COMMUNITY_REPO = "anshang1766/agy-github-marketplace";
+
+async function openExternalUrlSafe(url) {
+  if (!url.startsWith(`https://github.com/${COMMUNITY_REPO}/issues/new?`)) {
+    throw new Error("仅允许打开官方开源仓库的投稿页面链接。");
+  }
+  try {
+    if (process.platform === "win32") {
+      await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:AGY_OPEN_URL"],
+        { env: { ...process.env, AGY_OPEN_URL: url }, timeout: 8000 }
+      );
+    } else if (process.platform === "darwin") {
+      await execFileAsync("open", [url], { timeout: 6000 });
+    } else {
+      await execFileAsync("xdg-open", [url], { timeout: 6000 });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function createMarketplaceService({
   dataDir,
@@ -370,6 +398,257 @@ export function createMarketplaceService({
     };
   }
 
+  async function uploadLocal({
+    fileName = "",
+    dataBase64 = "",
+    localDirPath = "",
+    installKind = "auto",
+    scope = "",
+    targetSlug = "",
+    allowHighRisk = false,
+    workspaceRoot = "",
+  } = {}) {
+    const roots = await resolveRoots(workspaceRoot);
+    const result = await installFromLocalUpload({
+      store,
+      fileName,
+      dataBase64,
+      localDirPath,
+      installKind,
+      scope,
+      targetSlug,
+      allowHighRisk: Boolean(allowHighRisk),
+      workspaceRoot: roots[0] || "",
+    });
+    const local = await scanAllLocalExtensions({ workspaceRoots: roots });
+    await localizeInstalledItems(local.items);
+    const installedItem = local.items.find(
+      (x) => x.kind === result.kind && x.scope === result.scope && x.dirName === result.slug
+    );
+    return {
+      ...result,
+      installedItem: installedItem || null,
+      installed: local.items,
+      installedByRepo: local.installedByRepo,
+    };
+  }
+
+  async function prepareSubmission({
+    repoInput = "",
+    subpath = "",
+    displayName = "",
+    description = "",
+    category = "",
+    kind = "auto",
+  } = {}) {
+    if (!repoInput || !repoInput.trim()) {
+      throw new Error("请填写要投稿的 GitHub 仓库地址（例如 owner/repo 或完整链接）。");
+    }
+    const parsed = parseGitHubInput(repoInput.trim());
+    const cleanSub = (subpath || parsed.subpath || "").replace(/^\/+|\/+$/g, "");
+    const detail = await inspectGitHubRepository({
+      github,
+      repoInput: `${parsed.owner}/${parsed.repo}`,
+      forceRefresh: true,
+    });
+
+    if (!detail.layout?.isInstallable) {
+      throw new Error(
+        `未在仓库「${detail.repo.fullName}」中检测到有效的反重力插件 (plugin.json / sidecars / mcp_config.json) 或技能文件 (SKILL.md)。`
+      );
+    }
+
+    const resolvedKind =
+      kind === "skill" || kind === "plugin"
+        ? kind
+        : detail.layout.type === "single-skill" || (cleanSub && detail.skills.some((s) => s.subpath === cleanSub))
+        ? "skill"
+        : "plugin";
+
+    const rawTitle =
+      displayName.trim() ||
+      (cleanSub ? cleanSub.split("/").pop() : detail.repo.displayName || detail.repo.repo);
+
+    let finalDesc = description.trim() || detail.repo.description || `${rawTitle} 社区开源扩展`;
+    if (!hasChinese(finalDesc)) {
+      finalDesc = await translator.translateOne(finalDesc);
+    }
+
+    const hasUi = detail.components.sidecarsCount > 0;
+    const comps = [];
+    if (hasUi) comps.push("sidecar");
+    if (detail.components.hasMcp) comps.push("mcp_stdio");
+    if (detail.components.skillsCount > 0) comps.push("skills");
+    if (detail.components.hasHooks) comps.push("hooks");
+
+    const resolvedCategory =
+      category && category !== "all"
+        ? category
+        : hasUi
+        ? "ui-monitor"
+        : detail.components.hasMcp
+        ? "mcp-connectors"
+        : resolvedKind === "skill"
+        ? "antigravity-skills"
+        : "workflow-dev";
+
+    const uid = cleanSub
+      ? `${resolvedKind}:${detail.repo.fullName}#${cleanSub}`
+      : `${resolvedKind}:${detail.repo.fullName}`;
+
+    const entry = {
+      uid,
+      kind: resolvedKind,
+      repoId: detail.repo.fullName,
+      owner: detail.repo.owner,
+      repo: detail.repo.repo,
+      subpath: cleanSub,
+      slug: sanitizeSlug(cleanSub ? cleanSub.split("/").pop() : detail.repo.repo),
+      displayName: rawTitle.slice(0, 60),
+      description: finalDesc.slice(0, 240),
+      stars: detail.repo.stars || 0,
+      updatedAt: detail.repo.updatedAt || new Date().toISOString(),
+      category: resolvedCategory,
+      riskTier: detail.security.riskTier,
+      hasUi,
+      components: comps,
+      tags: ["社区投稿"],
+    };
+
+    const issueTitle = `[Community-Submit] ${detail.repo.fullName}${cleanSub ? "#" + cleanSub : ""}`;
+    const submissionPayload = {
+      schemaVersion: 1,
+      repoId: detail.repo.fullName,
+      subpath: cleanSub,
+      kind: resolvedKind,
+      displayName: entry.displayName,
+      description: entry.description,
+      category: entry.category,
+    };
+    const issueBody = [
+      "### 📦 反重力插件市场 · 社区扩展全自动上架申请",
+      "",
+      "提交此 Issue 后，仓库内置的 **GitHub Actions 静态安全审查机器人**将自动扫描目标仓库结构与安全性（无高危远程执行特征即自动合入全网公共源 `community-submissions.json`）。",
+      "",
+      "```json",
+      JSON.stringify(submissionPayload, null, 2),
+      "```",
+    ].join("\n");
+
+    const issueUrl = `https://github.com/${COMMUNITY_REPO}/issues/new?${new URLSearchParams({
+      title: issueTitle,
+      body: issueBody,
+    }).toString()}`;
+
+    return {
+      ok: true,
+      canAutoPublish: detail.security.riskTier !== "red",
+      security: detail.security,
+      layout: detail.layout,
+      entry,
+      issueTitle,
+      issueBody,
+      issueUrl,
+    };
+  }
+
+  async function submitToCommunity({
+    repoInput = "",
+    subpath = "",
+    displayName = "",
+    description = "",
+    category = "",
+    kind = "auto",
+    localOnly = false,
+    openBrowser = true,
+  } = {}) {
+    const prepared = await prepareSubmission({
+      repoInput,
+      subpath,
+      displayName,
+      description,
+      category,
+      kind,
+    });
+
+    if (!prepared.canAutoPublish) {
+      throw new Error(
+        `静态安全审查未通过（等级：红色高危 — ${prepared.security.findings.join(
+          "；"
+        )}），系统拒绝上架到全网公共广场。`
+      );
+    }
+
+    // 1. Immediately add to local custom catalog so user sees & uses it right away!
+    await catalog.addUserSubmission(prepared.entry);
+    const catalogPage = catalog.query({
+      page: 1,
+      pageSize: 36,
+      favorites: store.getFavorites(),
+    });
+
+    if (localOnly) {
+      return {
+        ok: true,
+        mode: "local",
+        entry: prepared.entry,
+        catalogPage,
+        stats: catalog.getStats(),
+        message: `已将「${prepared.entry.displayName}」立即收录到你的本地扩展广场！`,
+      };
+    }
+
+    // 2. If user configured a GitHub Token with public_repo/issues write permission, submit directly via API!
+    const token = store.getEffectiveGithubToken();
+    if (token) {
+      try {
+        const res = await fetch(`https://api.github.com/repos/${COMMUNITY_REPO}/issues`, {
+          method: "POST",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "User-Agent": "agy-github-marketplace",
+          },
+          body: JSON.stringify({
+            title: prepared.issueTitle,
+            body: prepared.issueBody,
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (res.ok) {
+          const created = await res.json();
+          return {
+            ok: true,
+            mode: "api",
+            issueHtmlUrl: created.html_url,
+            entry: prepared.entry,
+            catalogPage,
+            stats: catalog.getStats(),
+            message: `🎉 全网投稿已直接提交（#${created.number}）！GitHub Actions 正在执行静态安检，约 30 秒后自动合入全网公共源！`,
+          };
+        }
+      } catch {
+        // Fall back cleanly to pre-filled browser Issue URL
+      }
+    }
+
+    // 3. Fallback: open pre-filled GitHub Issue page in user's browser
+    const opened = openBrowser ? await openExternalUrlSafe(prepared.issueUrl) : false;
+    return {
+      ok: true,
+      mode: "browser",
+      openedBrowser: opened,
+      issueUrl: prepared.issueUrl,
+      entry: prepared.entry,
+      catalogPage,
+      stats: catalog.getStats(),
+      message: opened
+        ? `📌 已立即收录至本地广场，并在浏览器打开了预填好的 GitHub 投稿单：点击页面上的「Submit new issue」，GitHub Actions 将自动静态安检并合入全网公共源！`
+        : `📌 已立即收录至本地广场！请点击下方投稿链接提交 Issue，GitHub Actions 将自动完成静态安检与全网上架。`,
+    };
+  }
+
   async function dispatchAppTool(name, args = {}) {
     switch (name) {
       case "mp_bootstrap":
@@ -390,6 +669,12 @@ export function createMarketplaceService({
         return openFolder(args);
       case "mp_install":
         return install(args);
+      case "mp_upload_local":
+        return uploadLocal(args);
+      case "mp_prepare_submission":
+        return prepareSubmission(args);
+      case "mp_submit_community":
+        return submitToCommunity(args);
       case "mp_toggle":
         return toggle(args);
       case "mp_uninstall":
@@ -420,6 +705,9 @@ export function createMarketplaceService({
     previewSkillMarkdown,
     readLocalReadme,
     install,
+    uploadLocal,
+    prepareSubmission,
+    submitToCommunity,
     toggle,
     uninstall,
     updateInstalledItem,

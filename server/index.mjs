@@ -618,6 +618,85 @@ mcpServer.registerTool(
   }
 );
 
+mcpServer.registerTool(
+  "mp_upload_local",
+  {
+    title: "App Upload Local Extension",
+    description: "App-only local zip/SKILL.md/folder uploader and installer",
+    inputSchema: {
+      fileName: z.string().optional(),
+      dataBase64: z.string().optional(),
+      localDirPath: z.string().optional(),
+      installKind: z.enum(["auto", "plugin", "skill"]).optional(),
+      scope: z.enum(["global", "workspace"]).optional(),
+      targetSlug: z.string().optional(),
+      allowHighRisk: z.boolean().optional(),
+      workspaceRoot: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const res = await service.uploadLocal(args);
+      return okResult(res.message, res);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+mcpServer.registerTool(
+  "mp_prepare_submission",
+  {
+    title: "App Prepare Community Submission",
+    description: "App-only pre-check and security audit for public marketplace submission",
+    inputSchema: {
+      repoInput: z.string(),
+      subpath: z.string().optional(),
+      displayName: z.string().optional(),
+      description: z.string().optional(),
+      category: z.string().optional(),
+      kind: z.enum(["auto", "plugin", "skill"]).optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const res = await service.prepareSubmission(args);
+      return okResult("静态预审通过", res);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+mcpServer.registerTool(
+  "mp_submit_community",
+  {
+    title: "App Submit Extension to Community",
+    description: "App-only submitter to local & global community catalog",
+    inputSchema: {
+      repoInput: z.string(),
+      subpath: z.string().optional(),
+      displayName: z.string().optional(),
+      description: z.string().optional(),
+      category: z.string().optional(),
+      kind: z.enum(["auto", "plugin", "skill"]).optional(),
+      localOnly: z.boolean().optional(),
+      openBrowser: z.boolean().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const res = await service.submitToCommunity(args);
+      return okResult(res.message, res);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
 async function main() {
   await service.init();
   const transport = new StdioServerTransport();
