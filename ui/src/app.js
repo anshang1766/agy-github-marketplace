@@ -138,6 +138,16 @@ const bridge = createMarketplaceBridge({
   },
 });
 
+function formatSyncTime(isoStr) {
+  if (!isoStr) return "待首次同步";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "内置最新源";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
 function formatStars(n) {
   const num = Number(n) || 0;
   if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
@@ -550,6 +560,9 @@ function renderCatalogResultsHtml() {
       <span>
         当前匹配 <strong>${state.catalogTotalMatched.toLocaleString()}</strong> 项可用扩展
         （第 <strong>${state.catalogPage}</strong> / ${state.catalogTotalPages} 页）
+        · <span title="每 24 小时自动抓取 GitHub 与社区源最新扩展并翻译中文简介">⏱️ 每日自动更新收录（上次同步：${escapeHtml(
+          formatSyncTime(state.catalogStats.lastSyncedAt)
+        )}）</span>
         ${
           state.catalogQuery.trim()
             ? ` · <button class="btn btn-sm" data-jump-gh="1" style="margin-left:4px">🔎 继续在 GitHub 全网实时检索「${escapeHtml(

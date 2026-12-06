@@ -76,9 +76,25 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
 
   const bootCall = await client.callTool({ name: "mp_bootstrap", arguments: {} });
   assert.ok(!bootCall.isError);
+  assert.equal(
+    bootCall.structuredContent.catalogPage.stats.autoSyncIntervalHours,
+    24,
+    "Catalog stats must report 24-hour automatic sync cycle"
+  );
   assert.ok(
     bootCall.structuredContent.catalogPage.items.every((it) => HAS_CJK_RE.test(it.description)),
     "Every card on Page 1 must have a Chinese description"
+  );
+
+  // Verify newly discovered community kit is directly searchable in built-in catalog
+  const kitRes = await client.callTool({
+    name: "mp_query_catalog",
+    arguments: { query: "antigravity-community-kit", page: 1, pageSize: 10 },
+  });
+  assert.ok(!kitRes.isError);
+  assert.ok(
+    kitRes.structuredContent.items.some((x) => x.repoId === "yuhaojie217/antigravity-community-kit"),
+    "Catalog must include yuhaojie217/antigravity-community-kit"
   );
 
   // Verify local scanner detects activation guide & external scripts on installed plugins

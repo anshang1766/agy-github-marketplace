@@ -17,16 +17,23 @@ import { DescriptionTranslator, hasChinese } from "./translator.mjs";
 export function createMarketplaceService({
   dataDir,
   resolveWorkspaceRoots = async () => [],
+  autoSync = true,
+  autoSyncIntervalMs,
 } = {}) {
   const store = new MarketplaceStore({ dataDir });
   const translator = new DescriptionTranslator({ dataDir: store.dataDir });
   const github = new GitHubClient({ store });
-  const catalog = new CatalogRegistry({ store, translator });
+  const catalog = new CatalogRegistry({ store, translator, github });
 
   async function init() {
     await store.init();
     await translator.init();
     await catalog.init();
+    if (autoSync) {
+      catalog.startAutoSyncScheduler(
+        autoSyncIntervalMs ? { intervalMs: autoSyncIntervalMs } : undefined
+      );
+    }
   }
 
   async function resolveRoots(explicitWorkspaceRoot = "") {

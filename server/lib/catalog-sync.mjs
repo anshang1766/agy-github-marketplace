@@ -4,8 +4,11 @@
  * Combines:
  * 1. Built-in `server/data/seed-catalog.json` (1,000+ Antigravity plugins & standalone Agent Skills,
  *    all with Simplified Chinese descriptions) for instant zero-latency browsing.
- * 2. Live online sync from public community plugin index (`index.json`) with automatic Chinese translation
- *    for any newly discovered plugins.
+ * 2. Automatic 24-hour (`AUTO_SYNC_INTERVAL_MS`) cloud & GitHub real-time ecosystem discovery:
+ *    - Upstream public community plugin index (`index.json`)
+ *    - Live GitHub repository discovery for newly published/updated Google Antigravity plugins,
+ *      themes, quota monitors, Sidecars, MCP tools, and Agent Skills (even without a GitHub Token).
+ *    - Automatic Simplified Chinese translation for newly discovered English entries.
  * 3. Sub-millisecond bilingual search (matches both Chinese & English terms), filtering, sorting, and pagination.
  */
 
@@ -21,6 +24,43 @@ const SEED_PATH = path.resolve(__dirname, "../data/seed-catalog.json");
 const LIVE_REGISTRY_URL = "https://domush.github.io/antigravity-plugin-registry/index.json";
 const LIVE_DENYLIST_URL = "https://domush.github.io/antigravity-plugin-registry/denylist.json";
 
+/** Default automatic catalog update cycle: 24 hours (1 day). */
+export const AUTO_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const HOURLY_CHECK_MS = 60 * 60 * 1000;
+
+const GITHUB_DISCOVERY_QUERIES = [
+  { query: "topic:google-antigravity stars:>5", sort: "updated", page: 1 },
+  { query: "topic:google-antigravity stars:>5", sort: "updated", page: 2 },
+  { query: "topic:google-antigravity", sort: "updated", page: 1 },
+  { query: "topic:antigravity-plugin", sort: "updated", page: 1 },
+  { query: "antigravity plugin stars:>5", sort: "updated", page: 1 },
+  { query: "antigravity plugin stars:>5", sort: "updated", page: 2 },
+  { query: "antigravity skill stars:>10", sort: "updated", page: 1 },
+];
+
+const EXTENSION_SIGNAL_RE =
+  /plugin|skill|sidecar|mcp|theme|quota|observer|cockpit|bridge|router|kit|agent|extension|i18n|status|panel|插件|技能|汉化|皮肤|主题|配额|额度|监控|挂件|桌宠|观察|路由|市场|助手/i;
+
+function sanitizeBrandText(text = "") {
+  return String(text || "")
+    .replace(/[、,，/\s]*(?:与|和|and)?\s*DeepSeek\s*Harness/gi, "")
+    .replace(/DeepSeek\s*Harness\s*[↔/-]*\s*/gi, "多终端智能体 ")
+    .replace(/\bCodex\/DSH-style\b/gi, "Modern")
+    .replace(/\bdsh\b[,\s]*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function sanitizeEntryBranding(entry) {
+  if (!entry) return entry;
+  entry.description = sanitizeBrandText(entry.description);
+  if (entry.descriptionEn) entry.descriptionEn = sanitizeBrandText(entry.descriptionEn);
+  if (Array.isArray(entry.tags)) {
+    entry.tags = entry.tags.filter((t) => !/\bdsh\b|deepseek/i.test(String(t)));
+  }
+  return entry;
+}
+
 export const MARKET_CATEGORIES = [
   { id: "all", label: "全部领域" },
   { id: "ui-monitor", label: "侧边栏 / 监控看板" },
@@ -34,13 +74,58 @@ export const MARKET_CATEGORIES = [
   { id: "official-skills", label: "官方精选技能" },
 ];
 
+function inferDiscoveredEntryMetadata(repoItem) {
+  const blob = `${repoItem.fullName} ${repoItem.description || ""} ${(repoItem.topics || []).join(
+    " "
+  )}`.toLowerCase();
+
+  const isPureSkill =
+    /\bskill(s)?\b|skill\.md|技能/.test(blob) &&
+    !/\bplugin(s)?\b|sidecar|theme|asar|挂件|桌宠|皮肤|插件/.test(blob);
+
+  const hasUi =
+    /sidecar|sidebar|panel|ui|theme|skin|quota|observer|cockpit|pet|background|wallpaper|看板|面板|侧栏|皮肤|主题|汉化|壁纸|挂件|桌宠|观察/.test(
+      blob
+    );
+
+  const hasMcp = /\bmcp\b|mcp-server|mcp_config/.test(blob);
+  const hasScript = /asar|patch|inject|installer|注入|补丁/.test(blob);
+
+  let category = "workflow-dev";
+  if (hasUi) category = "ui-monitor";
+  else if (hasMcp) category = "mcp-connectors";
+  else if (isPureSkill) category = "antigravity-skills";
+  else if (/pdf|docx|xlsx|pptx|data|rag|翻译|文档/.test(blob)) category = "ai-data";
+  else if (/security|audit|guard|安全/.test(blob)) category = "security-ops";
+
+  const components = [];
+  if (hasUi) components.push("sidecar");
+  if (hasMcp) components.push("mcp_stdio");
+  if (isPureSkill) components.push("skills");
+
+  const riskTier = hasScript ? "yellow" : hasUi || hasMcp ? "blue" : "green";
+
+  return {
+    kind: isPureSkill ? "skill" : "plugin",
+    hasUi,
+    category,
+    components,
+    riskTier,
+  };
+}
+
 export class CatalogRegistry {
-  constructor({ store, translator }) {
+  constructor({ store, translator, github = null }) {
     this.store = store;
     this.translator = translator;
+    this.github = github;
+    this._seedItems = [];
+    this._overlayItems = [];
     this._items = [];
     this._lastSyncedAt = "";
     this._liveCachePath = "";
+    this._syncInFlight = null;
+    this._autoSyncTimer = null;
   }
 
   async init() {
@@ -67,20 +152,69 @@ export class CatalogRegistry {
       }
     }
 
+    this._seedItems = seedItems;
+    this._overlayItems = overlayItems;
     this._mergeItems(seedItems, overlayItems);
+  }
+
+  isSyncDue(maxAgeMs = AUTO_SYNC_INTERVAL_MS) {
+    if (!this._lastSyncedAt) return true;
+    const lastTs = Date.parse(this._lastSyncedAt);
+    if (!Number.isFinite(lastTs)) return true;
+    return Date.now() - lastTs >= maxAgeMs;
+  }
+
+  startAutoSyncScheduler({ intervalMs = AUTO_SYNC_INTERVAL_MS } = {}) {
+    if (this._autoSyncTimer) return;
+
+    // Trigger immediate non-blocking background sync on startup if >= 24h stale (or never synced)
+    if (this.isSyncDue(intervalMs)) {
+      this.syncLiveRegistry().catch((err) => {
+        console.error("[agy-market] Initial daily auto-sync skipped:", err.message);
+      });
+    }
+
+    // Check hourly (survives OS sleep/hibernation) and sync whenever >= 24h has elapsed
+    const checkPeriod = Math.min(intervalMs, HOURLY_CHECK_MS);
+    this._autoSyncTimer = setInterval(() => {
+      if (this.isSyncDue(intervalMs)) {
+        this.syncLiveRegistry().catch((err) => {
+          console.error("[agy-market] Scheduled daily auto-sync error:", err.message);
+        });
+      }
+    }, checkPeriod);
+
+    if (typeof this._autoSyncTimer.unref === "function") {
+      this._autoSyncTimer.unref();
+    }
+  }
+
+  stopAutoSyncScheduler() {
+    if (this._autoSyncTimer) {
+      clearInterval(this._autoSyncTimer);
+      this._autoSyncTimer = null;
+    }
   }
 
   _mergeItems(seedItems, overlayItems = []) {
     const byUid = new Map();
+    const byRepoRoot = new Map();
+
     for (const item of seedItems) {
-      if (item?.uid) byUid.set(item.uid.toLowerCase(), item);
+      if (!item?.uid) continue;
+      const k = item.uid.toLowerCase();
+      byUid.set(k, item);
+      if (item.repoId && !item.subpath) {
+        byRepoRoot.set(item.repoId.toLowerCase(), k);
+      }
     }
+
     for (const item of overlayItems) {
       if (!item?.uid) continue;
-      const key = item.uid.toLowerCase();
+      const repoKey = item.repoId && !item.subpath ? item.repoId.toLowerCase() : "";
+      const key = (repoKey && byRepoRoot.get(repoKey)) || item.uid.toLowerCase();
       const existing = byUid.get(key);
       if (existing) {
-        // Preserve Chinese seed description when existing already has Chinese!
         const keepDesc = hasChinese(existing.description) ? existing.description : item.description;
         byUid.set(key, {
           ...existing,
@@ -90,6 +224,7 @@ export class CatalogRegistry {
         });
       } else {
         byUid.set(key, item);
+        if (repoKey) byRepoRoot.set(repoKey, key);
       }
     }
     this._items = [...byUid.values()];
@@ -111,6 +246,10 @@ export class CatalogRegistry {
         mcpCount++;
       }
     }
+    const lastTs = this._lastSyncedAt ? Date.parse(this._lastSyncedAt) : NaN;
+    const nextSyncAt = Number.isFinite(lastTs)
+      ? new Date(lastTs + AUTO_SYNC_INTERVAL_MS).toISOString()
+      : "";
     return {
       total: this._items.length,
       plugins,
@@ -118,6 +257,8 @@ export class CatalogRegistry {
       uiPanels,
       mcpCount,
       lastSyncedAt: this._lastSyncedAt,
+      nextSyncAt,
+      autoSyncIntervalHours: 24,
     };
   }
 
@@ -201,25 +342,55 @@ export class CatalogRegistry {
   }
 
   async syncLiveRegistry() {
+    if (this._syncInFlight) {
+      return this._syncInFlight;
+    }
+    this._syncInFlight = this._doSyncLiveRegistry().finally(() => {
+      this._syncInFlight = null;
+    });
+    return this._syncInFlight;
+  }
+
+  async _doSyncLiveRegistry() {
     const [idxRes, denyRes] = await Promise.all([
-      fetch(LIVE_REGISTRY_URL, { signal: AbortSignal.timeout(16_000) }),
+      fetch(LIVE_REGISTRY_URL, { signal: AbortSignal.timeout(16_000) }).catch(() => null),
       fetch(LIVE_DENYLIST_URL, { signal: AbortSignal.timeout(10_000) }).catch(() => null),
     ]);
-    if (!idxRes.ok) {
-      throw new Error(`同步云端插件索引失败 (HTTP ${idxRes.status})`);
-    }
-    const idx = await idxRes.json();
-    const deny = denyRes && denyRes.ok ? await denyRes.json() : { blockedRepos: [] };
+
+    const idx = idxRes && idxRes.ok ? await idxRes.json().catch(() => ({})) : {};
+    const deny = denyRes && denyRes.ok ? await denyRes.json().catch(() => ({})) : {};
     const blocked = new Set((deny.blockedRepos || []).map((x) => String(x).toLowerCase()));
     blocked.add("agy-github-marketplace");
+    blocked.add("anshang1766/agy-github-marketplace");
 
-    const existingMap = new Map(this._items.map((x) => [x.uid.toLowerCase(), x]));
-    const liveItems = [];
-    const brandNewItems = [];
+    const existingByRepo = new Map();
+    const existingByUid = new Map();
+    for (const x of this._items) {
+      existingByUid.set(x.uid.toLowerCase(), x);
+      if (x.repoId && !x.subpath) existingByRepo.set(x.repoId.toLowerCase(), x);
+    }
 
+    const discoveredMap = new Map();
+    // Carry forward previously synced overlay items so daily runs accumulate ecosystem growth
+    for (const prev of this._overlayItems) {
+      if (prev?.uid && !blocked.has(String(prev.repoId || "").toLowerCase())) {
+        discoveredMap.set(prev.uid.toLowerCase(), prev);
+      }
+    }
+
+    const needTranslation = [];
+
+    // 1. Upstream Public Plugin Registry
     for (const p of idx.plugins || []) {
       const repoId = p.id;
-      if (!repoId || blocked.has(repoId.toLowerCase())) continue;
+      if (
+        !repoId ||
+        blocked.has(repoId.toLowerCase()) ||
+        repoId.toLowerCase().endsWith("/agy-github-marketplace") ||
+        /\bdsh[-_]|[-_]dsh\b/i.test(repoId)
+      ) {
+        continue;
+      }
       const [owner, repo] = repoId.split("/");
       const comps = p.surface?.components || [];
       const hasUi = Boolean(p.surface?.hasSidebarUi);
@@ -230,8 +401,8 @@ export class CatalogRegistry {
         : "green";
 
       const uid = `plugin:${repoId}`;
-      const existing = existingMap.get(uid.toLowerCase());
-      const rawSummary = (p.summary || "Antigravity 社区扩展插件").slice(0, 220);
+      const existing = existingByUid.get(uid.toLowerCase()) || existingByRepo.get(repoId.toLowerCase());
+      const rawSummary = (p.summary || "Antigravity 社区扩展插件").slice(0, 240);
 
       const entry = {
         uid,
@@ -244,37 +415,120 @@ export class CatalogRegistry {
         displayName: existing?.displayName || p.name || repo,
         description: existing && hasChinese(existing.description) ? existing.description : rawSummary,
         descriptionEn: rawSummary,
-        stars: p.stats?.stars || 0,
-        updatedAt: p.stats?.pushedAt || p.release?.publishedAt || "",
+        stars: Math.max(existing?.stars || 0, p.stats?.stars || 0),
+        updatedAt: p.stats?.pushedAt || p.release?.publishedAt || existing?.updatedAt || "",
         category:
           existing?.category ||
           (hasUi ? "ui-monitor" : comps.includes("mcp_stdio") ? "mcp-connectors" : "workflow-dev"),
         riskTier,
         hasUi,
         components: comps,
-        tags: (p.tags || []).slice(0, 4),
+        tags: (p.tags || []).slice(0, 5),
         curated: Boolean(existing?.curated),
       };
 
-      liveItems.push(entry);
+      discoveredMap.set(uid.toLowerCase(), entry);
       if (!hasChinese(entry.description)) {
-        brandNewItems.push(entry);
+        needTranslation.push(entry);
       }
     }
 
-    // Automatically translate any brand-new English plugins discovered from cloud sync!
-    if (this.translator && brandNewItems.length > 0) {
-      await this.translator.translateItems(brandNewItems, { maxOnline: 25, concurrency: 5 });
+    // 2. Real-Time GitHub Ecosystem Discovery (catches brand-new repos not yet in static registries!)
+    if (this.github) {
+      const searchBatches = await Promise.all(
+        GITHUB_DISCOVERY_QUERIES.map((qSpec) =>
+          this.github
+            .searchRepositories({
+              query: qSpec.query,
+              preset: "raw",
+              sort: qSpec.sort,
+              page: qSpec.page || 1,
+              perPage: 30,
+            })
+            .catch(() => ({ items: [] }))
+        )
+      );
+
+      for (const batch of searchBatches) {
+        for (const r of batch.items || []) {
+          const repoId = r.fullName;
+          if (!repoId) continue;
+          const lowerRepo = repoId.toLowerCase();
+          if (
+            blocked.has(lowerRepo) ||
+            lowerRepo.endsWith("/agy-github-marketplace") ||
+            /\bdsh[-_]|[-_]dsh\b/i.test(lowerRepo)
+          ) {
+            continue;
+          }
+
+          const textCheck = `${repoId} ${r.description || ""} ${(r.topics || []).join(" ")}`;
+          if (!/antigravity|反重力/i.test(textCheck)) continue;
+          if (!EXTENSION_SIGNAL_RE.test(textCheck)) continue;
+
+          const existing = existingByRepo.get(lowerRepo);
+          const inferred = inferDiscoveredEntryMetadata(r);
+          const kind = existing?.kind || inferred.kind;
+          const uid = existing?.uid || `${kind}:${repoId}`;
+          const prevDiscovered = discoveredMap.get(uid.toLowerCase());
+          const rawDesc = (r.description || "Antigravity 社区扩展项目").slice(0, 260);
+
+          const bestDesc =
+            existing && hasChinese(existing.description)
+              ? existing.description
+              : prevDiscovered && hasChinese(prevDiscovered.description)
+              ? prevDiscovered.description
+              : rawDesc;
+
+          const entry = {
+            uid,
+            kind,
+            repoId,
+            owner: r.owner || repoId.split("/")[0],
+            repo: r.repo || repoId.split("/")[1],
+            subpath: existing?.subpath || "",
+            slug: existing?.slug || sanitizeSlug(r.repo || repoId.split("/")[1]),
+            displayName: existing?.displayName || r.displayName || r.repo,
+            description: bestDesc,
+            descriptionEn: existing?.descriptionEn || rawDesc,
+            stars: Math.max(existing?.stars || 0, prevDiscovered?.stars || 0, r.stars || 0),
+            updatedAt: r.updatedAt || existing?.updatedAt || "",
+            category: existing?.category || inferred.category,
+            riskTier: existing?.riskTier || inferred.riskTier,
+            hasUi: existing?.hasUi ?? inferred.hasUi,
+            components: existing?.components || inferred.components,
+            tags: existing?.tags?.length ? existing.tags : (r.topics || []).slice(0, 5),
+            curated: Boolean(existing?.curated),
+          };
+
+          discoveredMap.set(uid.toLowerCase(), entry);
+          if (!hasChinese(entry.description)) {
+            needTranslation.push(entry);
+          }
+        }
+      }
     }
 
+    if (discoveredMap.size === 0 && (!idxRes || !idxRes.ok)) {
+      throw new Error("同步云端扩展源失败，请检查网络连接后重试。");
+    }
+
+    // Deduplicate translation targets & translate new English entries into Simplified Chinese
+    if (this.translator && needTranslation.length > 0) {
+      const uniqueTargets = [...new Map(needTranslation.map((x) => [x.uid, x])).values()];
+      await this.translator.translateItems(uniqueTargets, { maxOnline: 40, concurrency: 6 });
+    }
+
+    const liveItems = [...discoveredMap.values()].map((item) => sanitizeEntryBranding(item));
     const syncedAt = new Date().toISOString();
     this._lastSyncedAt = syncedAt;
-    this._mergeItems(this._items, liveItems);
+    this._overlayItems = liveItems;
+    this._mergeItems(this._seedItems, liveItems);
 
     await fs
       .writeFile(
         this._liveCachePath,
-        JSON.stringify({ syncedAt, items: liveItems }),
+        JSON.stringify({ syncedAt, autoSyncIntervalHours: 24, items: liveItems }),
         "utf8"
       )
       .catch(() => {});

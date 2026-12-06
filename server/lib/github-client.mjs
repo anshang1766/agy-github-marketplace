@@ -97,6 +97,18 @@ export function parseGitHubInput(input) {
   };
 }
 
+function stripSearchHtml(raw = "") {
+  return String(raw || "")
+    .replace(/<\/?em>/gi, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export class GitHubClient {
   constructor({ store }) {
     this.store = store;
@@ -385,8 +397,8 @@ export class GitHubClient {
   // ---------------------------------------------------------------------------
   buildSearchQuery(userQuery = "", preset = "ecosystem") {
     const q = userQuery.trim();
-    if (preset === "raw") {
-      return q || "antigravity OR agent-skills OR claude-skills";
+    if (preset === "raw" || preset === "custom") {
+      return q || "antigravity plugin";
     }
     if (preset === "antigravity") {
       return q ? `${q} antigravity` : `antigravity (plugin OR skill OR sidecar OR mcp)`;
@@ -427,12 +439,47 @@ export class GitHubClient {
     }
 
     const cacheKey = forceRefresh ? null : `search:${params.toString()}`;
-    const data = await this.requestJson(`/search/repositories?${params.toString()}`, {
-      cacheKey,
-      ttlMs: 5 * 60 * 1000,
-    });
+    if (cacheKey) {
+      const cachedHit = this.store.getCached(cacheKey);
+      if (cachedHit && Array.isArray(cachedHit.items)) {
+        return {
+          query: builtQuery,
+          totalCount: cachedHit.total_count || cachedHit.items.length,
+          page: Number(page) || 1,
+          items: this._mapRestSearchItems(cachedHit.items),
+          rateLimit: this.store.getRateLimit(),
+        };
+      }
+    }
 
-    const items = (data.items || []).map((r) => ({
+    try {
+      const data = await this.requestJson(`/search/repositories?${params.toString()}`, {
+        cacheKey,
+        ttlMs: 5 * 60 * 1000,
+      });
+
+      const items = this._mapRestSearchItems(data.items || []);
+      return {
+        query: builtQuery,
+        totalCount: data.total_count || items.length,
+        page: Number(page) || 1,
+        items,
+        rateLimit: this.store.getRateLimit(),
+      };
+    } catch (err) {
+      return await this._searchRepositoriesWebFallback({
+        builtQuery,
+        sort,
+        page,
+        perPage,
+        cacheKey,
+        originalError: err,
+      });
+    }
+  }
+
+  _mapRestSearchItems(rawItems = []) {
+    return rawItems.map((r) => ({
       id: r.full_name,
       owner: r.owner?.login || "",
       repo: r.name,
@@ -449,12 +496,77 @@ export class GitHubClient {
       avatarUrl: r.owner?.avatar_url || "",
       htmlUrl: r.html_url || `https://github.com/${r.full_name}`,
     }));
+  }
+
+  async _searchRepositoriesWebFallback({
+    builtQuery,
+    sort = "stars",
+    page = 1,
+    perPage = 24,
+    cacheKey = null,
+    originalError = null,
+  }) {
+    const webParams = new URLSearchParams({
+      q: builtQuery,
+      type: "repositories",
+      p: String(Math.max(Number(page) || 1, 1)),
+    });
+    if (sort === "stars" || sort === "updated") {
+      webParams.set("s", sort);
+      webParams.set("o", "desc");
+    }
+
+    const res = await fetch(`https://github.com/search?${webParams.toString()}`, {
+      headers: {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+
+    if (!res || !res.ok) {
+      throw originalError || new Error("GitHub 仓库检索暂时不可用，请稍后重试。");
+    }
+
+    const payload = await res.json().catch(() => null);
+    const route = payload?.payload?.blackbirdSearchRoute || payload?.payload || {};
+    const rawResults = Array.isArray(route.results) ? route.results : [];
+
+    const normalizedForCache = rawResults.slice(0, Math.max(Number(perPage) || 24, 1)).map((r) => {
+      const repoInfo = r.repo?.repository || {};
+      const owner = repoInfo.owner_login || String(stripSearchHtml(r.hl_name)).split("/")[0] || "";
+      const name = repoInfo.name || String(stripSearchHtml(r.hl_name)).split("/")[1] || "";
+      const fullName = owner && name ? `${owner}/${name}` : stripSearchHtml(r.hl_name);
+      return {
+        full_name: fullName,
+        owner: { login: owner, avatar_url: owner ? `https://github.com/${owner}.png?size=80` : "" },
+        name: name || fullName,
+        description: stripSearchHtml(r.hl_trunc_description || "") || "暂无仓库简介",
+        stargazers_count: Number(r.followers) || 0,
+        forks_count: 0,
+        pushed_at: repoInfo.updated_at || "",
+        default_branch: "main",
+        language: r.language || "",
+        license: null,
+        topics: Array.isArray(r.topics) ? r.topics.slice(0, 6) : [],
+        html_url: `https://github.com/${fullName}`,
+      };
+    });
+
+    if (cacheKey && normalizedForCache.length > 0) {
+      await this.store.setCached(
+        cacheKey,
+        { total_count: route.result_count || normalizedForCache.length, items: normalizedForCache },
+        5 * 60 * 1000
+      );
+    }
 
     return {
       query: builtQuery,
-      totalCount: data.total_count || items.length,
+      totalCount: Number(route.result_count) || normalizedForCache.length,
       page: Number(page) || 1,
-      items,
+      items: this._mapRestSearchItems(normalizedForCache),
       rateLimit: this.store.getRateLimit(),
     };
   }
