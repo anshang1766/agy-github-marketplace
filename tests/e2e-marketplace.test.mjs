@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const INSTALLED_PLUGIN_DIR = path.join(
+  os.homedir(),
+  ".gemini",
+  "config",
+  "plugins",
+  "agy-github-marketplace"
+);
+const SERVER_ENTRY = path.join(INSTALLED_PLUGIN_DIR, "server", "index.mjs");
+const HAS_CJK_RE = /[\u4e00-\u9fa5]/;
+
+test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Search & Installer", async (t) => {
+  assert.ok(existsSync(SERVER_ENTRY), `Installed server must exist at ${SERVER_ENTRY}`);
+
+  // 1. Verify clean branding & IME composition protection in built UI bundle
+  for (const rel of [
+    "plugin.json",
+    "README.md",
+    "sidecars/marketplace/sidecar.json",
+    "ui/dist/marketplace.html",
+    "skills/github-marketplace/SKILL.md",
+  ]) {
+    const content = await fs.readFile(path.join(INSTALLED_PLUGIN_DIR, rel), "utf8");
+    assert.ok(!/\bdsh\b|deepseek\s*harness/i.test(content), `${rel} must not contain DSH references`);
+  }
+
+  const htmlBundle = await fs.readFile(
+    path.join(INSTALLED_PLUGIN_DIR, "ui/dist/marketplace.html"),
+    "utf8"
+  );
+  assert.ok(htmlBundle.includes("compositionstart"), "UI bundle must guard compositionstart");
+  assert.ok(htmlBundle.includes("compositionend"), "UI bundle must guard compositionend");
+  assert.ok(htmlBundle.includes("isComposing"), "UI bundle must check e.isComposing");
+  assert.ok(htmlBundle.includes("catalog-results-zone"), "UI bundle must use surgical zone updates");
+
+  // 2. Verify 100% of seed-catalog.json items have Chinese descriptions
+  const deployedSeed = JSON.parse(
+    await fs.readFile(path.join(INSTALLED_PLUGIN_DIR, "server/data/seed-catalog.json"), "utf8")
+  );
+  const nonChineseItems = deployedSeed.items.filter((x) => !HAS_CJK_RE.test(x.description || ""));
+  assert.equal(
+    nonChineseItems.length,
+    0,
+    `Expected 0 English-only items in deployed seed-catalog.json, found ${nonChineseItems.length}`
+  );
+
+  // 3. Boot MCP server and verify Chinese search + English search + Live GitHub translation
+  const tempDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-mp-test-data-"));
+  const tempWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), "agy-mp-test-ws-"));
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER_ENTRY, "--data-dir", tempDataDir],
+  });
+
+  const client = new Client({ name: "e2e-verifier", version: "1.1.0" }, {});
+  await client.connect(transport);
+
+  t.after(async () => {
+    try {
+      await client.close();
+    } catch {
+      // ignore
+    }
+    await fs.rm(tempDataDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(tempWorkspace, { recursive: true, force: true }).catch(() => {});
+  });
+
+  const bootCall = await client.callTool({ name: "mp_bootstrap", arguments: {} });
+  assert.ok(!bootCall.isError);
+  assert.ok(
+    bootCall.structuredContent.catalogPage.items.every((it) => HAS_CJK_RE.test(it.description)),
+    "Every card on Page 1 must have a Chinese description"
+  );
+
+  // Verify local scanner detects activation guide & external scripts on installed plugins
+  const nekoInstalled = bootCall.structuredContent.installed.find(
+    (x) => x.name === "gemini-neko-cockpit"
+  );
+  if (nekoInstalled) {
+    assert.ok(nekoInstalled.components.externalScripts.length > 0, "Must detect .bat/setup.cjs scripts");
+    assert.ok(nekoInstalled.activation.steps.length > 0, "Must generate post-install activation steps");
+  }
+
+  // Verify Chinese keyword search works across translated items!
+  for (const cnWord of ["配额", "文档", "数据库", "安全", "测试"]) {
+    const qRes = await client.callTool({
+      name: "mp_query_catalog",
+      arguments: { query: cnWord, page: 1, pageSize: 10 },
+    });
+    assert.ok(!qRes.isError);
+    assert.ok(
+      qRes.structuredContent.totalMatched >= 5,
+      `Searching Chinese keyword "${cnWord}" should match >= 5 items, got ${qRes.structuredContent.totalMatched}`
+    );
+  }
+
+  // Verify Live GitHub Search auto-translates descriptions to Chinese
+  const ghSearch = await client.callTool({
+    name: "mp_search_github",
+    arguments: { query: "playwright", preset: "skills", perPage: 5 },
+  });
+  assert.ok(!ghSearch.isError);
+  assert.ok(ghSearch.structuredContent.items.length > 0);
+  assert.ok(
+    ghSearch.structuredContent.items.every((it) => HAS_CJK_RE.test(it.description)),
+    "Live GitHub search results must be auto-translated to Chinese"
+  );
+});

@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660">
+  <defs>
+    <linearGradient id="winBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f1117"/>
+      <stop offset="100%" stop-color="#131722"/>
+    </linearGradient>
+    <linearGradient id="btnGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Antigravity Window Mockup -->
+  <rect width="1200" height="660" rx="18" fill="url(#winBg)" stroke="#2a3146" stroke-width="2"/>
+
+  <!-- Window Title Bar -->
+  <rect width="1200" height="42" rx="18" fill="#171b28"/>
+  <rect y="24" width="1200" height="18" fill="#171b28"/>
+  <circle cx="24" cy="21" r="6" fill="#ef4444"/>
+  <circle cx="44" cy="21" r="6" fill="#f59e0b"/>
+  <circle cx="64" cy="21" r="6" fill="#10b981"/>
+  <text x="600" y="26" fill="#94a3b8" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600" text-anchor="middle">Google Antigravity — 插件市场可视化界面导览</text>
+
+  <!-- Left Sidebar -->
+  <rect x="2" y="42" width="236" height="616" fill="#141824"/>
+  <line x1="238" y1="42" x2="238" y2="658" stroke="#262d40" stroke-width="1.5"/>
+
+  <rect x="16" y="58" width="206" height="36" rx="8" fill="#1f2537" stroke="#313a55"/>
+  <text x="32" y="81" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="600">＋ 新建对话</text>
+
+  <text x="24" y="122" fill="#94a3b8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">🕒 自动化</text>
+  <text x="24" y="150" fill="#94a3b8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">🧩 自定义配置</text>
+
+  <!-- Left Sidebar Plugins Section (Highlighted!) -->
+  <rect x="10" y="174" width="218" height="150" rx="10" fill="rgba(99,102,241,0.08)" stroke="#6366f1" stroke-dasharray="4,3" stroke-width="1.5"/>
+  <text x="22" y="196" fill="#818cf8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">插件（自动挂载入口 ①）</text>
+
+  <rect x="16" y="206" width="206" height="34" rx="7" fill="rgba(99,102,241,0.24)" stroke="#6366f1"/>
+  <text x="30" y="228" fill="#ffffff" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">⚡ GitHub 插件市场</text>
+
+  <rect x="16" y="246" width="206" height="32" rx="7" fill="#1b2030"/>
+  <text x="30" y="267" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">🎨 Antigravity Background</text>
+
+  <rect x="16" y="284" width="206" height="32" rx="7" fill="#1b2030"/>
+  <text x="30" y="305" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">🐱 Gemini 猫娘观察台</text>
+
+  <text x="22" y="356" fill="#64748b" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">项目列表</text>
+  <text x="24" y="382" fill="#94a3b8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">📁 我的开发工作区</text>
+  <text x="24" y="410" fill="#94a3b8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">📁 前端工程项目</text>
+
+  <!-- Main Marketplace Area -->
+  <!-- Header -->
+  <rect x="239" y="42" width="959" height="92" fill="#171a24"/>
+  <line x1="239" y1="134" x2="1198" y2="134" stroke="#262d40" stroke-width="1.5"/>
+
+  <rect x="258" y="56" width="30" height="30" rx="8" fill="url(#btnGrad)"/>
+  <text x="273" y="77" fill="#fff" font-size="16" text-anchor="middle">⚡</text>
+  <text x="298" y="76" fill="#f8fafc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="800">反重力 GitHub 插件市场</text>
+  <rect x="478" y="59" width="166" height="22" rx="11" fill="rgba(99,102,241,0.18)"/>
+  <text x="561" y="74" fill="#818cf8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" text-anchor="middle">全中文简介 · 千级扩展一键直装</text>
+
+  <rect x="890" y="57" width="176" height="28" rx="7" fill="#1f2433" stroke="#323b54"/>
+  <text x="978" y="75" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" text-anchor="middle">安装到: 全局 (~/.gemini/config)</text>
+  <rect x="1076" y="57" width="98" height="28" rx="14" fill="#1f2433" stroke="#323b54"/>
+  <text x="1125" y="75" fill="#94a3b8" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" text-anchor="middle">免配额就绪</text>
+
+  <!-- Navigation Tabs (5 Tabs) -->
+  <g transform="translate(258, 104)" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">
+    <text x="0" y="16" fill="#818cf8">🔥 扩展广场 (1037)</text>
+    <line x1="0" y1="29" x2="122" y2="29" stroke="#6366f1" stroke-width="2.5"/>
+    <text x="150" y="16" fill="#94a3b8">🔍 GitHub 全网搜索</text>
+    <text x="296" y="16" fill="#94a3b8">📦 仓库解析直装</text>
+    <text x="424" y="16" fill="#94a3b8">🧩 已安装管理 (5)</text>
+    <text x="562" y="16" fill="#94a3b8">⚙️ 设置与加速</text>
+  </g>
+
+  <!-- Search Toolbar (Callout ②) -->
+  <rect x="258" y="150" width="585" height="38" rx="8" fill="#171a24" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="274" y="174" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">🔍 输入中文或英文搜索（如：配额、监控、壁纸、文档、表格、前端、安全）... ② 拼音输入防打断</text>
+
+  <rect x="854" y="150" width="142" height="38" rx="8" fill="#1f2433" stroke="#2f374f"/>
+  <text x="925" y="174" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">综合推荐排序 ▾</text>
+
+  <rect x="1006" y="150" width="168" height="38" rx="8" fill="#1f2433" stroke="#2f374f"/>
+  <text x="1090" y="174" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">🔄 同步云端最新源</text>
+
+  <!-- Filter Chips -->
+  <g transform="translate(258, 202)" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">
+    <rect x="0" y="0" width="132" height="28" rx="14" fill="#6366f1"/>
+    <text x="66" y="18" fill="#fff" font-weight="700" text-anchor="middle">🌟 全部扩展 (1037)</text>
+
+    <rect x="140" y="0" width="142" height="28" rx="14" fill="#171a24" stroke="#2d354d"/>
+    <text x="211" y="18" fill="#94a3b8" text-anchor="middle">🔌 反重力插件 (649)</text>
+
+    <rect x="290" y="0" width="154" height="28" rx="14" fill="#171a24" stroke="#2d354d"/>
+    <text x="367" y="18" fill="#94a3b8" text-anchor="middle">📘 独立 Skill 技能 (388)</text>
+
+    <rect x="452" y="0" width="160" height="28" rx="14" fill="#171a24" stroke="#2d354d"/>
+    <text x="532" y="18" fill="#94a3b8" text-anchor="middle">🖥️ 侧边栏/可视化面板</text>
+
+    <rect x="620" y="0" width="118" height="28" rx="14" fill="#171a24" stroke="#2d354d"/>
+    <text x="679" y="18" fill="#94a3b8" text-anchor="middle">🛠️ MCP 工具</text>
+  </g>
+
+  <!-- 3 Extension Cards -->
+  <!-- Card 1 -->
+  <g transform="translate(258, 248)">
+    <rect width="292" height="202" rx="12" fill="#171a24" stroke="#2e364f"/>
+    <rect x="16" y="16" width="36" height="36" rx="9" fill="rgba(99,102,241,0.2)"/>
+    <text x="34" y="40" fill="#818cf8" font-family="sans-serif" font-size="16" font-weight="800" text-anchor="middle">C</text>
+    <text x="62" y="31" fill="#f8fafc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Context Dock 上下文健康坞</text>
+    <text x="62" y="48" fill="#94a3b8" font-family="sans-serif" font-size="11.5">gjellerup1857/context-dock · ⭐ 64</text>
+    <text x="16" y="76" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">零依赖跨平台对话健康监控面板，直读会话</text>
+    <text x="16" y="96" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">计算五维健康分，支持一键智能交接。</text>
+
+    <rect x="16" y="116" width="84" height="22" rx="5" fill="rgba(59,130,246,0.16)"/>
+    <text x="58" y="131" fill="#60a5fa" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">🖥️ 可视化插件</text>
+    <rect x="106" y="116" width="78" height="22" rx="5" fill="rgba(59,130,246,0.16)"/>
+    <text x="145" y="131" fill="#60a5fa" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">🔵 MCP/侧栏</text>
+
+    <line x1="16" y1="152" x2="276" y2="152" stroke="#262d40"/>
+    <rect x="16" y="163" width="96" height="28" rx="6" fill="#1f2433" stroke="#323b54"/>
+    <text x="64" y="181" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" text-anchor="middle">🔍 详情与套件</text>
+    <rect x="196" y="163" width="80" height="28" rx="6" fill="#6366f1"/>
+    <text x="236" y="181" fill="#fff" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">一键安装</text>
+  </g>
+
+  <!-- Card 2 -->
+  <g transform="translate(566, 248)">
+    <rect width="292" height="202" rx="12" fill="#171a24" stroke="#2e364f"/>
+    <rect x="16" y="16" width="36" height="36" rx="9" fill="rgba(16,185,129,0.2)"/>
+    <text x="34" y="40" fill="#34d399" font-family="sans-serif" font-size="16" font-weight="800" text-anchor="middle">A</text>
+    <text x="62" y="31" fill="#f8fafc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">docx — Word 文档处理技能</text>
+    <text x="62" y="48" fill="#94a3b8" font-family="sans-serif" font-size="11.5">anthropics/skills · ⭐ 38.5k</text>
+    <text x="16" y="76" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">创建、读取、编辑与专业排版 Word (.docx)</text>
+    <text x="16" y="96" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">文档，支持目录、页眉页脚、表格与批注修订。</text>
+
+    <rect x="16" y="116" width="78" height="22" rx="5" fill="rgba(16,185,129,0.16)"/>
+    <text x="55" y="131" fill="#34d399" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">📘 Skill 技能</text>
+    <rect x="100" y="116" width="84" height="22" rx="5" fill="rgba(16,185,129,0.16)"/>
+    <text x="142" y="131" fill="#34d399" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">🟢 纯技能/规则</text>
+
+    <line x1="16" y1="152" x2="276" y2="152" stroke="#262d40"/>
+    <rect x="16" y="163" width="90" height="28" rx="6" fill="#1f2433" stroke="#323b54"/>
+    <text x="61" y="181" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" text-anchor="middle">📄 预览技能</text>
+    <rect x="196" y="163" width="80" height="28" rx="6" fill="#6366f1"/>
+    <text x="236" y="181" fill="#fff" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">一键安装</text>
+  </g>
+
+  <!-- Card 3 -->
+  <g transform="translate(874, 248)">
+    <rect width="298" height="202" rx="12" fill="#171a24" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="16" y="16" width="36" height="36" rx="9" fill="rgba(245,158,11,0.2)"/>
+    <text x="34" y="40" fill="#fbbf24" font-family="sans-serif" font-size="16" font-weight="800" text-anchor="middle">Q</text>
+    <text x="62" y="31" fill="#f8fafc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Qufu 模型配额实时监控</text>
+    <text x="62" y="48" fill="#94a3b8" font-family="sans-serif" font-size="11.5">QufuLabs/qufu-monitor · ⭐ 72</text>
+    <text x="16" y="76" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">零 Token 本地配额监控面板，追踪多模型</text>
+    <text x="16" y="96" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">5 小时及每周限额秒级重置倒计时。</text>
+
+    <rect x="16" y="116" width="88" height="22" rx="5" fill="rgba(16,185,129,0.18)"/>
+    <text x="60" y="131" fill="#34d399" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓ 已安装 (全局)</text>
+    <rect x="110" y="116" width="78" height="22" rx="5" fill="rgba(59,130,246,0.16)"/>
+    <text x="149" y="131" fill="#60a5fa" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">🔵 MCP/侧栏</text>
+
+    <line x1="16" y1="152" x2="282" y2="152" stroke="#262d40"/>
+    <rect x="16" y="163" width="96" height="28" rx="6" fill="#1f2433" stroke="#323b54"/>
+    <text x="64" y="181" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" text-anchor="middle">🔍 详情与套件</text>
+    <rect x="202" y="163" width="80" height="28" rx="6" fill="rgba(16,185,129,0.18)" stroke="#10b981"/>
+    <text x="242" y="181" fill="#34d399" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">重新安装</text>
+  </g>
+
+  <!-- Bottom Visual Legend Box -->
+  <rect x="258" y="472" width="914" height="162" rx="12" fill="#181d2c" stroke="#2f3954"/>
+  <text x="282" y="502" fill="#a5b4fc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="800">💡 四大核心交互亮点一览：</text>
+
+  <text x="282" y="532" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">① <tspan font-weight="700" fill="#fff">左上角「插件」自动挂载</tspan>：凡下载带界面的插件，自动注入左侧栏入口，点名字直达设置页，告别翻找隐藏菜单。</text>
+  <text x="282" y="558" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">② <tspan font-weight="700" fill="#fff">全中文简介 + 丝滑拼音搜索</tspan>：内置 1,037 项简介 100% 汉化，GitHub 实时搜索结果自动转中文，支持中文拼音无打断检索。</text>
+  <text x="282" y="584" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">③ <tspan font-weight="700" fill="#fff">任意仓库拆包单选 Skill</tspan>：粘贴任意 GitHub 地址即可透视内部所有 SKILL.md 与子插件，支持只挑某一个技能单独安装。</text>
+  <text x="282" y="610" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">④ <tspan font-weight="700" fill="#fff">智能安装引导与防锁死</tspan>：安装完成自动提取插件官方 README 步骤弹窗引导，含系统脚本的插件自动生成免占用独立安装器目录。</text>
+</svg>

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340">
+  <defs>
+    <linearGradient id="heroBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f19"/>
+      <stop offset="50%" stop-color="#151b30"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="50%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="20%" cy="20%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="85%" cy="80%" r="50%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="340" rx="22" fill="url(#heroBg)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#glow1)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#glow2)"/>
+  <rect x="1.5" y="1.5" width="1197" height="337" rx="20.5" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="1.5"/>
+
+  <!-- App Icon -->
+  <g transform="translate(76, 86)">
+    <rect width="92" height="92" rx="24" fill="url(#accentGrad)"/>
+    <path d="M26 37h40l-4 32a6 6 0 0 1-6 5H36a6 6 0 0 1-6-5l-4-32z" fill="rgba(255,255,255,0.2)" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M35 37v-6a11 11 0 0 1 22 0v6" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+    <path d="M46 45v17M39 55l7 7 7-7" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="192" y="124" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="38" font-weight="800">反重力 GitHub 插件与技能市场</text>
+  <text x="192" y="164" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="500">专为 Google Antigravity 打造的全中文开源扩展商店 · 搜索 GitHub 任意插件与 Skill 并一键直装</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(76, 218)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="600">
+    <rect x="0" y="0" width="210" height="40" rx="20" fill="rgba(99,102,241,0.18)" stroke="rgba(99,102,241,0.45)"/>
+    <text x="105" y="25" fill="#a5b4fc" text-anchor="middle">🔥 1,037+ 全中文内置索引</text>
+
+    <rect x="226" y="0" width="224" height="40" rx="20" fill="rgba(16,185,129,0.15)" stroke="rgba(16,185,129,0.4)"/>
+    <text x="338" y="25" fill="#6ee7b7" text-anchor="middle">📌 自动挂载左上角「插件」栏</text>
+
+    <rect x="466" y="0" width="236" height="40" rx="20" fill="rgba(6,182,212,0.15)" stroke="rgba(6,182,212,0.4)"/>
+    <text x="584" y="25" fill="#67e8f9" text-anchor="middle">📦 大型仓库拆包单选安装 Skill</text>
+
+    <rect x="718" y="0" width="218" height="40" rx="20" fill="rgba(245,158,11,0.15)" stroke="rgba(245,158,11,0.4)"/>
+    <text x="827" y="25" fill="#fcd34d" text-anchor="middle">⚡ 免 API 配额双通道高速下载</text>
+
+    <rect x="952" y="0" width="172" height="40" rx="20" fill="rgba(236,72,153,0.15)" stroke="rgba(236,72,153,0.4)"/>
+    <text x="1038" y="25" fill="#f9a8d4" text-anchor="middle">🛡️ 四级安全静态预审</text>
+  </g>
+</svg>

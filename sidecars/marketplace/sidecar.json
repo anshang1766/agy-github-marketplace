@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["server.mjs"],
+  "restart_policy": "always",
+  "display_name": "GitHub 插件市场",
+  "description": "反重力开源插件与 Skill 技能市场面板：浏览千级扩展库、实时搜索 GitHub、解析仓库套件并一键直装。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "GitHub 插件市场",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "GitHub 插件市场"
+      }
+    ]
+  }
+}

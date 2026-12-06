@@ -1,0 +1,1809 @@
+import { createMarketplaceBridge } from "./bridge.js";
+import { escapeHtml, renderMarkdown } from "./markdown.js";
+
+const state = {
+  ready: false,
+  activeTab: "featured", // featured | search | inspect | installed | settings
+  installScope: "global", // global | workspace
+  hasWorkspace: false,
+  workspaceRoot: "",
+
+  // Main Indexed Catalog tab (1,000+ Chinese localized plugins & standalone skills)
+  categories: [],
+  catalogItems: [],
+  catalogTotalMatched: 0,
+  catalogPage: 1,
+  catalogTotalPages: 1,
+  catalogStats: { total: 0, plugins: 0, skills: 0, uiPanels: 0, mcpCount: 0, lastSyncedAt: "" },
+  catalogQuery: "",
+  catalogKind: "all", // all | plugin | skill | ui | mcp | favorites
+  catalogCategory: "all",
+  catalogSort: "recommended",
+  catalogLoading: false,
+  syncingRegistry: false,
+
+  // Live GitHub Search tab
+  searchQuery: "",
+  searchPreset: "ecosystem",
+  searchSort: "stars",
+  searchPage: 1,
+  searchTotal: 0,
+  searchItems: [],
+  searchLoading: false,
+  searchExecuted: false,
+
+  // Deep Repo Inspector tab
+  inspectInput: "",
+  inspectLoading: false,
+  inspectResult: null,
+  inspectSubFilter: "",
+
+  // Installed tab
+  installed: [],
+  installedByRepo: {},
+  installedFilter: "all",
+  confirmUninstallKey: "",
+
+  // Settings & Meta
+  favorites: [],
+  settings: {
+    hasGithubToken: false,
+    githubTokenPreview: "",
+    gitMirrorPrefix: "",
+    defaultScope: "global",
+    autoInstallDeps: true,
+  },
+  rateLimit: { limit: null, remaining: null, authenticated: false },
+
+  // Transient UI state
+  busyActions: new Set(),
+  modal: null,
+  toasts: [],
+};
+
+let catalogDebounceTimer = null;
+// Track active Chinese/CJK IME composition (`compositionstart` .. `compositionend`)
+// so Pinyin input is NEVER interrupted or turned into raw English letters!
+const imeComposingInputs = new Set();
+
+function showToast(message, type = "info") {
+  const id = Date.now() + Math.random();
+  state.toasts.push({ id, message, type });
+  renderToasts();
+  setTimeout(() => {
+    state.toasts = state.toasts.filter((t) => t.id !== id);
+    renderToasts();
+  }, 4200);
+}
+
+function renderToasts() {
+  const box = document.getElementById("toast-root");
+  if (!box) return;
+  box.innerHTML = state.toasts
+    .map(
+      (t) =>
+        `<div class="toast ${escapeHtml(t.type)}"><span>${
+          t.type === "success" ? "✅" : t.type === "error" ? "❌" : "💡"
+        }</span><div>${escapeHtml(t.message)}</div></div>`
+    )
+    .join("");
+}
+
+function applyCatalogPage(pageData) {
+  if (!pageData) return;
+  state.catalogItems = pageData.items || [];
+  state.catalogTotalMatched = pageData.totalMatched ?? state.catalogItems.length;
+  state.catalogPage = pageData.page || 1;
+  state.catalogTotalPages = pageData.totalPages || 1;
+  if (pageData.stats) {
+    state.catalogStats = { ...state.catalogStats, ...pageData.stats };
+  }
+}
+
+function applyBootstrapPayload(data) {
+  if (!data || typeof data !== "object") return;
+  if (Array.isArray(data.categories)) state.categories = data.categories;
+  if (data.catalogPage) applyCatalogPage(data.catalogPage);
+  if (data.catalogStats && !data.catalogPage) {
+    state.catalogStats = { ...state.catalogStats, ...data.catalogStats };
+  }
+  if (Array.isArray(data.installed)) state.installed = data.installed;
+  if (data.installedByRepo) state.installedByRepo = data.installedByRepo;
+  if (Array.isArray(data.favorites)) state.favorites = data.favorites;
+  if (typeof data.hasWorkspace === "boolean") state.hasWorkspace = data.hasWorkspace;
+  if (typeof data.workspaceRoot === "string") state.workspaceRoot = data.workspaceRoot;
+  if (data.settings) {
+    state.settings = { ...state.settings, ...data.settings };
+    state.installScope =
+      data.settings.defaultScope === "workspace" && state.hasWorkspace ? "workspace" : "global";
+  }
+  if (data.rateLimit) state.rateLimit = data.rateLimit;
+  if (data.initialTab && !state.ready) {
+    state.activeTab = data.initialTab;
+  }
+  if (data.initialQuery && !state.ready) {
+    state.catalogQuery = data.initialQuery;
+    state.searchQuery = data.initialQuery;
+    state.inspectInput = data.initialQuery;
+  }
+  if (data.catalogPage) {
+    state.ready = true;
+  }
+}
+
+const bridge = createMarketplaceBridge({
+  onInitialData(structured) {
+    applyBootstrapPayload(structured);
+    smartRefreshView();
+  },
+});
+
+function formatStars(n) {
+  const num = Number(n) || 0;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
+function riskBadgeHtml(tier) {
+  switch (tier) {
+    case "green":
+      return '<span class="tag badge-green" title="纯 Markdown 技能或提示词规则">🟢 纯技能/规则</span>';
+    case "blue":
+      return '<span class="tag badge-blue" title="包含本地 MCP 服务或 UI Sidecar 面板">🔵 MCP/侧栏</span>';
+    case "yellow":
+      return '<span class="tag badge-yellow" title="包含生命周期 Hooks 或本地脚本">🟡 含脚本/Hook</span>';
+    case "red":
+      return '<span class="tag badge-red" title="静态扫描发现高危命令模式，请审阅后再安装">🔴 风险告警</span>';
+    default:
+      return "";
+  }
+}
+
+function isRepoInstalled(repoId, subpath = "") {
+  const list = state.installedByRepo[(repoId || "").toLowerCase()];
+  if (!Array.isArray(list) || list.length === 0) return null;
+  if (subpath) {
+    return list.find((x) => x.subpath === subpath) || null;
+  }
+  return list.find((x) => !x.subpath) || list[0];
+}
+
+function renderAvatar(owner, avatarUrl) {
+  const initial = (owner || "G").slice(0, 1).toUpperCase();
+  if (avatarUrl) {
+    return `<div class="avatar"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(
+      owner
+    )}" loading="lazy" onerror="this.remove();this.parentElement.textContent='${escapeHtml(
+      initial
+    )}';" /></div>`;
+  }
+  return `<div class="avatar">${escapeHtml(initial)}</div>`;
+}
+
+/**
+ * Surgical Zone Renderer:
+ * Updates ONLY the results/chips containers WITHOUT touching `<input>` DOM nodes!
+ * This guarantees Chinese Pinyin IME composition (`compositionstart`..`compositionend`),
+ * focus, and cursor selection are NEVER disrupted!
+ */
+function smartRefreshView() {
+  // Update topbar tab badge counts if topbar already exists
+  const tabFeaturedCount = document.getElementById("tab-count-featured");
+  if (tabFeaturedCount) tabFeaturedCount.textContent = String(state.catalogStats.total);
+  const tabInstCount = document.getElementById("tab-count-installed");
+  if (tabInstCount) tabInstCount.textContent = String(state.installed.length);
+  const quotaPill = document.getElementById("header-quota-pill");
+  if (quotaPill) quotaPill.textContent = computeQuotaLabel();
+
+  if (state.activeTab === "featured") {
+    const chipsZone = document.getElementById("catalog-chips-zone");
+    const resultsZone = document.getElementById("catalog-results-zone");
+    const syncBtn = document.getElementById("sync-cloud-btn");
+    if (chipsZone && resultsZone) {
+      chipsZone.innerHTML = renderCatalogChipsHtml();
+      resultsZone.innerHTML = renderCatalogResultsHtml();
+      if (syncBtn) {
+        syncBtn.disabled = state.syncingRegistry;
+        syncBtn.textContent = state.syncingRegistry ? "⏳ 同步中..." : "🔄 同步云端最新源";
+      }
+      renderModal();
+      renderToasts();
+      return;
+    }
+  } else if (state.activeTab === "search") {
+    const presetsZone = document.getElementById("search-presets-zone");
+    const resultsZone = document.getElementById("search-results-zone");
+    const submitBtn = document.getElementById("gh-search-submit-btn");
+    if (presetsZone && resultsZone) {
+      presetsZone.innerHTML = renderSearchPresetsHtml();
+      resultsZone.innerHTML = renderSearchResultsHtml();
+      if (submitBtn) submitBtn.disabled = state.searchLoading;
+      renderModal();
+      renderToasts();
+      return;
+    }
+  } else if (state.activeTab === "inspect") {
+    const suitesZone = document.getElementById("inspect-suites-mount");
+    if (suitesZone && !state.inspectLoading && state.inspectResult) {
+      suitesZone.innerHTML = renderInspectSuitesListHtml(state.inspectResult);
+      const headerZone = document.getElementById("inspect-header-mount");
+      if (headerZone) headerZone.innerHTML = renderInspectHeaderHtml(state.inspectResult);
+      renderModal();
+      renderToasts();
+      return;
+    }
+  }
+
+  renderApp();
+}
+
+function computeQuotaLabel() {
+  const rl = state.rateLimit;
+  return rl.remaining !== null && rl.limit !== null
+    ? `API: ${rl.remaining}/${rl.limit}`
+    : state.settings.hasGithubToken
+    ? "API: 已认证"
+    : "免配额就绪";
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+async function refreshBootstrap() {
+  try {
+    const data = await bridge.callTool("mp_bootstrap", {});
+    applyBootstrapPayload(data);
+    smartRefreshView();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function fetchCatalogPage(page = 1) {
+  state.catalogLoading = true;
+  state.catalogPage = page;
+  try {
+    const res = await bridge.callTool("mp_query_catalog", {
+      query: state.catalogQuery,
+      kindFilter: state.catalogKind,
+      category: state.catalogCategory,
+      sort: state.catalogSort,
+      page,
+      pageSize: 36,
+    });
+    applyCatalogPage(res);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.catalogLoading = false;
+    smartRefreshView();
+  }
+}
+
+async function syncCloudRegistry() {
+  if (state.syncingRegistry) return;
+  state.syncingRegistry = true;
+  smartRefreshView();
+  try {
+    const res = await bridge.callTool("mp_sync_registry", {});
+    if (res.catalogPage) applyCatalogPage(res.catalogPage);
+    showToast(res.message || "云端扩展源同步成功！", "success");
+    await fetchCatalogPage(1);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.syncingRegistry = false;
+    smartRefreshView();
+  }
+}
+
+async function runGitHubSearch(page = 1, forceRefresh = false) {
+  state.searchLoading = true;
+  state.searchPage = page;
+  smartRefreshView();
+  try {
+    const res = await bridge.callTool("mp_search_github", {
+      query: state.searchQuery,
+      preset: state.searchPreset,
+      sort: state.searchSort,
+      page,
+      perPage: 24,
+      forceRefresh,
+    });
+    state.searchItems = res.items || [];
+    state.searchTotal = res.totalCount || 0;
+    state.searchExecuted = true;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    if (res.rateLimit) state.rateLimit = res.rateLimit;
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.searchLoading = false;
+    smartRefreshView();
+  }
+}
+
+async function openRepoInspector(repoInput, forceRefresh = false) {
+  if (!repoInput || !repoInput.trim()) {
+    showToast("请输入 GitHub 仓库地址或 owner/repo", "error");
+    return;
+  }
+  state.activeTab = "inspect";
+  state.inspectInput = repoInput.trim();
+  state.inspectLoading = true;
+  state.inspectSubFilter = "";
+  renderApp();
+
+  try {
+    const res = await bridge.callTool("mp_inspect_repo", {
+      repoInput: state.inspectInput,
+      forceRefresh,
+    });
+    state.inspectResult = res;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    if (res.rateLimit) state.rateLimit = res.rateLimit;
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.inspectLoading = false;
+    renderApp();
+  }
+}
+
+async function triggerInstall({ repoInput, subpath = "", installKind = "auto", targetSlug = "" }) {
+  const busyKey = `install:${repoInput}#${subpath}:${installKind}`;
+  if (state.busyActions.has(busyKey)) return;
+  state.busyActions.add(busyKey);
+  smartRefreshView();
+
+  try {
+    const res = await bridge.callTool("mp_install", {
+      repoInput,
+      subpath,
+      installKind,
+      scope: state.installScope,
+      targetSlug,
+    });
+    if (Array.isArray(res.installed)) state.installed = res.installed;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    if (res.rateLimit) state.rateLimit = res.rateLimit;
+    showToast(res.message || "安装成功！", "success");
+
+    // Show interactive Post-Install Activation Guide Modal so users immediately know how to use/open it!
+    if (res.installedItem) {
+      const it = res.installedItem;
+      const stepsHtml = (it.activation?.steps || [])
+        .map((s) => `<li style="margin-bottom:8px">${escapeHtml(s)}</li>`)
+        .join("");
+      const authorGuideHtml = it.activation?.readmeSnippet
+        ? `<div style="padding:12px 14px;border-radius:8px;background:var(--bg-main);border:1px solid var(--border-col);margin-bottom:14px">
+             <div style="font-weight:700;margin-bottom:6px;font-size:13px;color:var(--accent)">📖 作者官方安装与打开步骤（提取自插件 README）：</div>
+             <div style="font-size:12.5px">${renderMarkdown(it.activation.readmeSnippet)}</div>
+           </div>`
+        : "";
+      state.modal = {
+        title: `🎉 安装成功：${it.displayName}`,
+        loading: false,
+        customHtml: `
+          <div style="padding:4px 0">
+            <div style="padding:12px 14px;border-radius:8px;background:var(--bg-elevated);border:1px solid var(--border-col);margin-bottom:14px">
+              <div style="font-weight:700;margin-bottom:8px;font-size:13.5px">💡 接下来请按以下步骤启用：</div>
+              <ul style="margin:0;padding-left:18px;line-height:1.65">${stepsHtml}</ul>
+            </div>
+            ${authorGuideHtml}
+            <div class="muted" style="font-size:12px;margin-bottom:14px">
+              安装位置：<code>${escapeHtml(it.path)}</code>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-primary" data-open-folder="${escapeHtml(
+                it.openFolderPath || it.path
+              )}">
+                📂 ${it.components?.externalScripts?.length ? "打开独立安装器目录" : "在资源管理器打开目录"}
+              </button>
+              <button class="btn" data-local-doc="${escapeHtml(it.path)}" data-doc-title="${escapeHtml(
+          it.displayName
+        )}">
+                📄 查看完整说明文档 (README)
+              </button>
+              <button class="btn" data-goto-installed="1">
+                🧩 查看已安装列表
+              </button>
+            </div>
+          </div>
+        `,
+      };
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.busyActions.delete(busyKey);
+    smartRefreshView();
+  }
+}
+
+async function triggerToggle({ kind, scope, dirName, enable }) {
+  const busyKey = `toggle:${scope}:${kind}:${dirName}`;
+  if (state.busyActions.has(busyKey)) return;
+  state.busyActions.add(busyKey);
+  renderApp();
+  try {
+    const res = await bridge.callTool("mp_toggle", { kind, scope, dirName, enable });
+    if (Array.isArray(res.installed)) state.installed = res.installed;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    showToast(res.message || "状态已更新", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.busyActions.delete(busyKey);
+    renderApp();
+  }
+}
+
+async function triggerUpdate({ kind, scope, dirName }) {
+  const busyKey = `update:${scope}:${kind}:${dirName}`;
+  if (state.busyActions.has(busyKey)) return;
+  state.busyActions.add(busyKey);
+  renderApp();
+  try {
+    const res = await bridge.callTool("mp_update", { kind, scope, dirName });
+    if (Array.isArray(res.installed)) state.installed = res.installed;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    showToast(res.message || "已更新至最新版本！", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.busyActions.delete(busyKey);
+    renderApp();
+  }
+}
+
+async function triggerUninstall({ kind, scope, dirName }) {
+  const busyKey = `uninstall:${scope}:${kind}:${dirName}`;
+  if (state.busyActions.has(busyKey)) return;
+  state.busyActions.add(busyKey);
+  state.confirmUninstallKey = "";
+  renderApp();
+  try {
+    const res = await bridge.callTool("mp_uninstall", { kind, scope, dirName });
+    if (Array.isArray(res.installed)) state.installed = res.installed;
+    if (res.installedByRepo) state.installedByRepo = res.installedByRepo;
+    showToast(res.message || "已卸载", "info");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.busyActions.delete(busyKey);
+    renderApp();
+  }
+}
+
+async function previewRemoteSkill(repoInput, skillFile, ref) {
+  state.modal = { title: `${repoInput} — ${skillFile}`, markdown: "", loading: true };
+  renderModal();
+  try {
+    const res = await bridge.callTool("mp_preview_skill", { repoInput, skillFile, ref });
+    state.modal = { title: `${repoInput} — ${skillFile}`, markdown: res.text || "", loading: false };
+    if (res.rateLimit) state.rateLimit = res.rateLimit;
+  } catch (err) {
+    state.modal = { title: "读取失败", markdown: `> ${err.message}`, loading: false };
+  }
+  renderModal();
+}
+
+async function previewLocalDoc(title, itemPath) {
+  state.modal = { title, markdown: "", loading: true };
+  renderModal();
+  try {
+    const res = await bridge.callTool("mp_read_local_readme", { itemPath });
+    state.modal = {
+      title: `${title} (${res.file || "说明"})`,
+      markdown: res.text || "",
+      loading: false,
+    };
+  } catch (err) {
+    state.modal = { title: "读取失败", markdown: `> ${err.message}`, loading: false };
+  }
+  renderModal();
+}
+
+// ---------------------------------------------------------------------------
+// Tab Renderers (Split Input Shell vs Dynamic Results Zone)
+// ---------------------------------------------------------------------------
+function renderCatalogChipsHtml() {
+  const st = state.catalogStats;
+  const kindTabs = [
+    { id: "all", label: `🌟 全部扩展 (${st.total})` },
+    { id: "plugin", label: `🔌 反重力插件 (${st.plugins})` },
+    { id: "skill", label: `📘 独立 Skill 技能 (${st.skills})` },
+    { id: "ui", label: `🖥️ 侧边栏/可视化面板 (${st.uiPanels})` },
+    { id: "mcp", label: `🛠️ MCP 工具 (${st.mcpCount})` },
+    { id: "favorites", label: `⭐ 收藏 (${state.favorites.length})` },
+  ];
+
+  const catChips = state.categories
+    .map(
+      (c) =>
+        `<button class="chip ${state.catalogCategory === c.id ? "active" : ""}" data-cat="${escapeHtml(
+          c.id
+        )}">${escapeHtml(c.label)}</button>`
+    )
+    .join("");
+
+  return `
+    <div class="chip-row" style="margin-bottom:8px">
+      ${kindTabs
+        .map(
+          (k) =>
+            `<button class="chip ${state.catalogKind === k.id ? "active" : ""}" data-kind-filter="${
+              k.id
+            }">${k.label}</button>`
+        )
+        .join("")}
+    </div>
+    <div class="chip-row">${catChips}</div>
+  `;
+}
+
+function renderCatalogResultsHtml() {
+  const favSet = new Set(state.favorites);
+  const paginationBar = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 12px 0;font-size:12px" class="muted">
+      <span>
+        当前匹配 <strong>${state.catalogTotalMatched.toLocaleString()}</strong> 项可用扩展
+        （第 <strong>${state.catalogPage}</strong> / ${state.catalogTotalPages} 页）
+        ${
+          state.catalogQuery.trim()
+            ? ` · <button class="btn btn-sm" data-jump-gh="1" style="margin-left:4px">🔎 继续在 GitHub 全网实时检索「${escapeHtml(
+                state.catalogQuery.trim()
+              )}」→</button>`
+            : ""
+        }
+      </span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-sm" data-cat-page="${state.catalogPage - 1}" ${
+    state.catalogPage <= 1 ? "disabled" : ""
+  }>← 上一页</button>
+        <button class="btn btn-sm" data-cat-page="${state.catalogPage + 1}" ${
+    state.catalogPage >= state.catalogTotalPages ? "disabled" : ""
+  }>下一页 →</button>
+      </div>
+    </div>
+  `;
+
+  const cardsHtml = state.catalogItems.length
+    ? `<div class="card-grid">${state.catalogItems
+        .map((item) => {
+          const isSkill = item.kind === "skill";
+          const isVault = item.kind === "plugin-vault";
+          const installKind = isSkill ? "skill" : "plugin";
+          const installedHit = isRepoInstalled(item.repoId, item.subpath || "");
+          const isFav = favSet.has(item.uid) || favSet.has(item.repoId);
+          const busyKey = `install:${item.repoId}#${item.subpath || ""}:${installKind}`;
+          const isBusy = state.busyActions.has(busyKey);
+
+          return `
+            <div class="card">
+              <div>
+                <div class="card-head">
+                  <div class="card-identity">
+                    ${renderAvatar(item.owner, `https://avatars.githubusercontent.com/${item.owner}?s=64`)}
+                    <div style="min-width:0">
+                      <div class="card-title" title="${escapeHtml(item.displayName)}">${escapeHtml(
+            item.displayName
+          )}</div>
+                      <div class="card-repo" title="${escapeHtml(item.repoId)}${
+            item.subpath ? "/" + escapeHtml(item.subpath) : ""
+          }">
+                        ${escapeHtml(item.repoId)}${
+            item.stars > 0 ? ` · ⭐ ${formatStars(item.stars)}` : ""
+          }
+                      </div>
+                    </div>
+                  </div>
+                  <button class="fav-btn ${isFav ? "active" : ""}" data-fav="${escapeHtml(
+            item.uid
+          )}" title="收藏/取消收藏">${isFav ? "★" : "☆"}</button>
+                </div>
+                <p class="card-desc" style="margin-top:8px" ${
+                  item.descriptionEn ? `title="英文原述: ${escapeHtml(item.descriptionEn)}"` : ""
+                }>${escapeHtml(item.description)}</p>
+                <div class="tag-list" style="margin-top:8px">
+                  <span class="tag ${isSkill ? "badge-green" : "badge-blue"}">${
+            isSkill ? "📘 Skill 技能" : item.hasUi ? "🖥️ 可视化插件" : "🔌 插件包"
+          }</span>
+                  ${riskBadgeHtml(item.riskTier)}
+                  ${
+                    installedHit
+                      ? `<span class="tag badge-green">✓ 已安装 (${
+                          installedHit.scope === "global" ? "全局" : "工作区"
+                        })</span>`
+                      : ""
+                  }
+                  ${(item.tags || [])
+                    .slice(0, 2)
+                    .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+                    .join("")}
+                </div>
+              </div>
+              <div class="card-foot">
+                ${
+                  isSkill
+                    ? `<button class="btn btn-sm"
+                        data-preview-skill="${escapeHtml(item.repoId)}"
+                        data-skill-file="${escapeHtml(
+                          item.subpath ? item.subpath + "/SKILL.md" : "SKILL.md"
+                        )}"
+                        data-ref="">📄 预览技能</button>`
+                    : `<button class="btn btn-sm" data-inspect="${escapeHtml(item.repoId)}">
+                        ${isVault ? "📂 解析选装子插件" : "🔍 详情与套件"}
+                      </button>`
+                }
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-sm" data-ext-url="https://github.com/${escapeHtml(
+                    item.repoId
+                  )}${
+            item.subpath ? "/tree/HEAD/" + escapeHtml(item.subpath) : ""
+          }" title="在浏览器打开 GitHub">↗</button>
+                  ${
+                    isVault
+                      ? `<button class="btn btn-sm btn-primary" data-inspect="${escapeHtml(
+                          item.repoId
+                        )}">进入选装</button>`
+                      : `<button class="btn btn-sm ${installedHit ? "btn-success" : "btn-primary"}"
+                          data-catalog-install="${escapeHtml(item.repoId)}"
+                          data-subpath="${escapeHtml(item.subpath || "")}"
+                          data-kind="${installKind}"
+                          data-slug="${escapeHtml(item.slug || "")}"
+                          ${isBusy ? "disabled" : ""}>
+                          ${isBusy ? "安装中..." : installedHit ? "重新安装" : "一键安装"}
+                        </button>`
+                  }
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}</div>`
+    : `<div class="empty-state">
+        <div>当前分类筛选下未找到匹配项。</div>
+        <div style="margin-top:10px">
+          <button class="btn btn-primary" data-jump-gh="1">🔎 去 GitHub 全网实时搜索「${escapeHtml(
+            state.catalogQuery
+          )}」→</button>
+        </div>
+      </div>`;
+
+  return `
+    ${paginationBar}
+    ${cardsHtml}
+    ${state.catalogTotalPages > 1 ? `<div style="margin-top:16px">${paginationBar}</div>` : ""}
+  `;
+}
+
+function renderFeaturedTab() {
+  const st = state.catalogStats;
+  return `
+    <div class="toolbar">
+      <input id="catalog-search-input" class="search-input" type="text" autocomplete="off"
+        placeholder="支持中文或英文搜索（如：配额、监控、文档、表格、前端、数据库、安全、PDF、React）..."
+        value="${escapeHtml(state.catalogQuery)}" />
+      <select id="catalog-sort-select" class="scope-select">
+        <option value="recommended" ${state.catalogSort === "recommended" ? "selected" : ""}>综合推荐排序</option>
+        <option value="stars" ${state.catalogSort === "stars" ? "selected" : ""}>按星标数最高</option>
+        <option value="updated" ${state.catalogSort === "updated" ? "selected" : ""}>按最近更新</option>
+        <option value="name" ${state.catalogSort === "name" ? "selected" : ""}>按名称 A-Z</option>
+      </select>
+      <button class="btn" id="sync-cloud-btn" ${
+        state.syncingRegistry ? "disabled" : ""
+      } title="从公共插件注册表同步新发布的反重力插件（当前收录 ${st.total} 项）">
+        ${state.syncingRegistry ? "⏳ 同步中..." : "🔄 同步云端最新源"}
+      </button>
+    </div>
+    <div id="catalog-chips-zone">${renderCatalogChipsHtml()}</div>
+    <div id="catalog-results-zone">${renderCatalogResultsHtml()}</div>
+  `;
+}
+
+function renderSearchPresetsHtml() {
+  const presets = [
+    { id: "ecosystem", label: "🌐 全部 Agent 生态" },
+    { id: "antigravity", label: "🚀 反重力专属 (Antigravity)" },
+    { id: "skills", label: "📘 Agent Skills (SKILL.md)" },
+    { id: "plugins", label: "🔌 多平台插件 / MCP" },
+    { id: "raw", label: "🔎 全网自由搜索" },
+  ];
+  return presets
+    .map(
+      (p) =>
+        `<button class="chip ${state.searchPreset === p.id ? "active" : ""}" data-preset="${
+          p.id
+        }">${p.label}</button>`
+    )
+    .join("");
+}
+
+function renderSearchResultsHtml() {
+  if (state.searchLoading) {
+    return `<div class="empty-state">⏳ 正在实时检索 GitHub 全网仓库并将简介自动翻译为中文，请稍候...</div>`;
+  }
+  if (state.searchItems.length === 0) {
+    return `<div class="empty-state">
+      ${
+        state.searchExecuted
+          ? "未找到匹配的 GitHub 仓库，试试切换上方搜索范围预设或换个关键词。"
+          : "输入关键词（如 <code>playwright</code>、<code>mcp</code>、<code>docx</code>、<code>antigravity</code>）点击「搜索 GitHub」即可检索全球开源插件与技能（结果自动翻译为中文简介）！"
+      }
+    </div>`;
+  }
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12px" class="muted">
+      <span>GitHub 全网共匹配到 <strong>${state.searchTotal.toLocaleString()}</strong> 个开源仓库（第 ${
+    state.searchPage
+  } 页）</span>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-sm" id="search-prev-btn" ${
+          state.searchPage <= 1 ? "disabled" : ""
+        }>← 上一页</button>
+        <button class="btn btn-sm" id="search-next-btn" ${
+          state.searchPage * 24 >= state.searchTotal ? "disabled" : ""
+        }>下一页 →</button>
+      </div>
+    </div>
+    <div class="card-grid">
+      ${state.searchItems
+        .map((item) => {
+          const installedHit = isRepoInstalled(item.fullName);
+          const busyKey = `install:${item.fullName}#:auto`;
+          const isBusy = state.busyActions.has(busyKey);
+          return `
+            <div class="card">
+              <div>
+                <div class="card-head">
+                  <div class="card-identity">
+                    ${renderAvatar(item.owner, item.avatarUrl)}
+                    <div style="min-width:0">
+                      <div class="card-title" title="${escapeHtml(item.fullName)}">${escapeHtml(
+            item.repo
+          )}</div>
+                      <div class="card-repo">${escapeHtml(item.owner)} · ⭐ ${formatStars(
+            item.stars
+          )}${item.language ? ` · ${escapeHtml(item.language)}` : ""}</div>
+                    </div>
+                  </div>
+                  <button class="btn btn-sm" data-ext-url="${escapeHtml(
+                    item.htmlUrl
+                  )}" title="打开 GitHub">↗</button>
+                </div>
+                <p class="card-desc" style="margin-top:8px" ${
+                  item.descriptionEn ? `title="英文原述: ${escapeHtml(item.descriptionEn)}"` : ""
+                }>${escapeHtml(item.description)}</p>
+                <div class="tag-list" style="margin-top:8px">
+                  ${item.exactMatch ? '<span class="tag badge-blue">🎯 精确匹配仓库</span>' : ""}
+                  ${installedHit ? '<span class="tag badge-green">✓ 已安装</span>' : ""}
+                  ${(item.topics || [])
+                    .slice(0, 4)
+                    .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+                    .join("")}
+                </div>
+              </div>
+              <div class="card-foot">
+                <button class="btn btn-sm" data-inspect="${escapeHtml(item.fullName)}">
+                  📂 解析内部套件/Skill
+                </button>
+                <button class="btn btn-sm ${installedHit ? "btn-success" : "btn-primary"}"
+                  data-quick-install="${escapeHtml(item.fullName)}"
+                  ${isBusy ? "disabled" : ""}>
+                  ${isBusy ? "安装中..." : installedHit ? "覆盖重装" : "一键直装"}
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderSearchTab() {
+  return `
+    <div class="toolbar">
+      <input id="gh-search-input" class="search-input" type="text" autocomplete="off"
+        placeholder="搜索 GitHub 全网仓库或直接输入 owner/repo（按回车搜索）..."
+        value="${escapeHtml(state.searchQuery)}" />
+      <select id="gh-sort-select" class="scope-select">
+        <option value="stars" ${state.searchSort === "stars" ? "selected" : ""}>按星标数排序 (Stars)</option>
+        <option value="updated" ${state.searchSort === "updated" ? "selected" : ""}>按最近更新排序</option>
+        <option value="best-match" ${state.searchSort === "best-match" ? "selected" : ""}>按综合相关度</option>
+      </select>
+      <button class="btn btn-primary" id="gh-search-submit-btn" ${
+        state.searchLoading ? "disabled" : ""
+      }>🔍 搜索 GitHub</button>
+    </div>
+    <div id="search-presets-zone" class="chip-row">${renderSearchPresetsHtml()}</div>
+    <div id="search-results-zone">${renderSearchResultsHtml()}</div>
+  `;
+}
+
+function renderInspectHeaderHtml(d) {
+  const r = d.repo;
+  const fullBusyKey = `install:${r.fullName}#:plugin`;
+  const isFullBusy = state.busyActions.has(fullBusyKey);
+  const repoInstalled = isRepoInstalled(r.fullName, "");
+
+  return `
+    <div class="card-head" style="flex-wrap:wrap;gap:12px">
+      <div class="card-identity">
+        ${renderAvatar(r.owner, r.avatarUrl)}
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:16px;font-weight:800">${escapeHtml(r.fullName)}</span>
+            <span class="tag">⭐ ${formatStars(r.stars)}</span>
+            <span class="tag">分支: ${escapeHtml(r.defaultBranch)}</span>
+            <span class="tag badge-blue">${escapeHtml(d.layout.summary)}</span>
+            ${riskBadgeHtml(d.security.riskTier)}
+          </div>
+          <div class="muted" style="margin-top:4px">${escapeHtml(r.description)}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" data-ext-url="${escapeHtml(r.htmlUrl)}">在 GitHub 查看 ↗</button>
+        <button class="btn btn-primary" data-install-full-plugin="${escapeHtml(r.fullName)}" ${
+    isFullBusy ? "disabled" : ""
+  }>
+          ${
+            isFullBusy
+              ? "正在打包安装..."
+              : repoInstalled
+              ? "🔄 重新整仓安装为插件"
+              : "📦 整仓一键安装为反重力插件"
+          }
+        </button>
+      </div>
+    </div>
+    <div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--bg-elevated);font-size:12px">
+      <strong>🛡️ 安全与组件预审：</strong>
+      ${d.security.findings.map((f) => escapeHtml(f)).join(" ｜ ")}
+    </div>
+  `;
+}
+
+function renderInspectSuitesListHtml(d) {
+  const r = d.repo;
+  const subQ = state.inspectSubFilter.trim().toLowerCase();
+
+  const filteredSkills = (d.skills || []).filter((s) => {
+    if (!subQ) return true;
+    return `${s.name} ${s.subpath} ${s.description} ${s.descriptionEn || ""}`
+      .toLowerCase()
+      .includes(subQ);
+  });
+
+  const filteredSubPlugins = (d.subPlugins || []).filter((p) => {
+    if (!subQ) return true;
+    return `${p.name} ${p.subpath} ${p.description} ${p.descriptionEn || ""}`
+      .toLowerCase()
+      .includes(subQ);
+  });
+
+  return `
+    ${
+      filteredSubPlugins.length > 0
+        ? `
+      <div style="font-size:12px;font-weight:700;margin:8px 0 6px 0" class="muted">子插件套件 (${
+        filteredSubPlugins.length
+      }) — 自动转换为反重力原生插件格式</div>
+      <div class="suite-list" style="margin-bottom:14px">
+        ${filteredSubPlugins
+          .map((p) => {
+            const bKey = `install:${r.fullName}#${p.subpath}:plugin`;
+            const busy = state.busyActions.has(bKey);
+            const hit = isRepoInstalled(r.fullName, p.subpath);
+            return `
+              <div class="suite-item">
+                <div class="suite-info">
+                  <div class="suite-name">
+                    🔌 ${escapeHtml(p.name)}
+                    <span class="suite-path">${escapeHtml(p.subpath)}</span>
+                    ${hit ? '<span class="tag badge-green">✓ 已安装</span>' : ""}
+                  </div>
+                  <div class="suite-desc">${escapeHtml(p.description || "子插件扩展包")}</div>
+                </div>
+                <button class="btn btn-sm ${hit ? "btn-success" : "btn-primary"}"
+                  data-install-subplugin="${escapeHtml(r.fullName)}"
+                  data-subpath="${escapeHtml(p.subpath)}"
+                  data-slug="${escapeHtml(p.slug)}"
+                  ${busy ? "disabled" : ""}>
+                  ${busy ? "安装中..." : hit ? "重新安装子插件" : "一键安装此插件"}
+                </button>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+        : ""
+    }
+
+    ${
+      filteredSkills.length > 0
+        ? `
+      <div style="font-size:12px;font-weight:700;margin:6px 0" class="muted">独立 Agent 技能 (${
+        filteredSkills.length
+      }) — 安装到 skills/ 目录，即装即用</div>
+      <div class="suite-list">
+        ${filteredSkills
+          .slice(0, 120)
+          .map((s) => {
+            const bKey = `install:${r.fullName}#${s.subpath}:skill`;
+            const busy = state.busyActions.has(bKey);
+            const hit = isRepoInstalled(r.fullName, s.subpath);
+            return `
+              <div class="suite-item">
+                <div class="suite-info">
+                  <div class="suite-name">
+                    📘 ${escapeHtml(s.name)}
+                    <span class="suite-path">${escapeHtml(s.skillFile)}</span>
+                    ${hit ? '<span class="tag badge-green">✓ 已安装</span>' : ""}
+                  </div>
+                  <div class="suite-desc">${escapeHtml(s.description)}</div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-sm"
+                    data-preview-skill="${escapeHtml(r.fullName)}"
+                    data-skill-file="${escapeHtml(s.skillFile)}"
+                    data-ref="${escapeHtml(r.defaultBranch)}">预览 SKILL.md</button>
+                  <button class="btn btn-sm ${hit ? "btn-success" : "btn-primary"}"
+                    data-install-skill="${escapeHtml(r.fullName)}"
+                    data-subpath="${escapeHtml(s.subpath)}"
+                    data-slug="${escapeHtml(s.slug)}"
+                    ${busy ? "disabled" : ""}>
+                    ${busy ? "安装中..." : hit ? "重新安装" : "单独安装此 Skill"}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+        ${
+          filteredSkills.length > 120
+            ? `<div class="muted" style="text-align:center;padding:8px">仅展示前 120 项，请在上方输入框搜索定位更多技能。</div>`
+            : ""
+        }
+      </div>
+    `
+        : `<div class="muted" style="padding:12px 0">没有匹配筛选词的子组件。</div>`
+    }
+  `;
+}
+
+function renderInspectTab() {
+  const quickExamples = [
+    "anthropics/skills",
+    "obra/superpowers",
+    "rmyndharis/antigravity-skills",
+    "anthropics/claude-plugins-official",
+    "Shawn1565/antigravity-context-card",
+  ];
+
+  let detailHtml = "";
+  if (state.inspectLoading) {
+    detailHtml = `<div class="empty-state">⏳ 正在深度扫描仓库目录树、翻译简介并检测安全边界...</div>`;
+  } else if (!state.inspectResult) {
+    detailHtml = `
+      <div class="empty-state">
+        <div style="font-size:15px;font-weight:700;color:var(--text-main);margin-bottom:6px">
+          📦 任意 GitHub 仓库解析与按需选装
+        </div>
+        <div>自动识别原生反重力插件、多子插件合集、MCP 服务仓库及任意包含 <code>SKILL.md</code> 的技能集合仓库。</div>
+        <div style="margin-top:6px">支持将整座仓库安装为反重力插件，或从上百个 Skill 中单独勾选需要的技能安装！</div>
+      </div>
+    `;
+  } else {
+    const d = state.inspectResult;
+    detailHtml = `
+      <div id="inspect-header-mount" class="inspect-box">${renderInspectHeaderHtml(d)}</div>
+      ${
+        d.skills.length > 0 || d.subPlugins.length > 0
+          ? `
+        <div class="inspect-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <div style="font-weight:700;font-size:14px">
+              🧩 仓库内可单独安装的套件清单（${d.skills.length} 个 Skill${
+              d.subPlugins.length ? `，${d.subPlugins.length} 个子插件` : ""
+            }）
+            </div>
+            <input id="inspect-sub-filter" class="search-input" style="max-width:300px;padding:6px 10px"
+              type="text" autocomplete="off" placeholder="输入中文或英文筛选子技能..."
+              value="${escapeHtml(state.inspectSubFilter)}" />
+          </div>
+          <div id="inspect-suites-mount">${renderInspectSuitesListHtml(d)}</div>
+        </div>
+      `
+          : ""
+      }
+      ${
+        d.readme?.text
+          ? `
+        <div class="inspect-box">
+          <div style="font-weight:700;font-size:14px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border-col)">
+            📄 仓库说明文档 (${escapeHtml(d.readme.path)})
+          </div>
+          <div>${renderMarkdown(d.readme.text)}</div>
+        </div>
+      `
+          : ""
+      }
+    `;
+  }
+
+  return `
+    <div class="toolbar">
+      <input id="inspect-url-input" class="search-input" type="text" autocomplete="off"
+        placeholder="粘贴任意 GitHub 仓库 URL 或 owner/repo（如 https://github.com/anthropics/skills）..."
+        value="${escapeHtml(state.inspectInput)}" />
+      <button class="btn btn-primary" id="inspect-submit-btn" ${
+        state.inspectLoading ? "disabled" : ""
+      }>🔬 深度解析仓库</button>
+    </div>
+    <div class="chip-row">
+      <span class="muted" style="font-size:12px;align-self:center">快速示例：</span>
+      ${quickExamples
+        .map(
+          (ex) =>
+            `<button class="chip" data-inspect="${escapeHtml(ex)}">${escapeHtml(ex)}</button>`
+        )
+        .join("")}
+    </div>
+    ${detailHtml}
+  `;
+}
+
+function renderInstalledTab() {
+  const filters = [
+    { id: "all", label: `全部 (${state.installed.length})` },
+    {
+      id: "plugin",
+      label: `插件 Plugins (${state.installed.filter((x) => x.kind === "plugin").length})`,
+    },
+    {
+      id: "skill",
+      label: `独立技能 Skills (${state.installed.filter((x) => x.kind === "skill").length})`,
+    },
+    {
+      id: "enabled",
+      label: `已启用 (${state.installed.filter((x) => x.enabled).length})`,
+    },
+    {
+      id: "disabled",
+      label: `已停用 (${state.installed.filter((x) => !x.enabled).length})`,
+    },
+  ];
+
+  const list = state.installed.filter((item) => {
+    if (state.installedFilter === "plugin") return item.kind === "plugin";
+    if (state.installedFilter === "skill") return item.kind === "skill";
+    if (state.installedFilter === "enabled") return item.enabled;
+    if (state.installedFilter === "disabled") return !item.enabled;
+    return true;
+  });
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+      <div class="chip-row" style="margin-bottom:0">
+        ${filters
+          .map(
+            (f) =>
+              `<button class="chip ${
+                state.installedFilter === f.id ? "active" : ""
+              }" data-inst-filter="${f.id}">${f.label}</button>`
+          )
+          .join("")}
+      </div>
+      <button class="btn btn-sm" id="refresh-installed-btn">🔄 刷新本地目录</button>
+    </div>
+
+    ${
+      list.length === 0
+        ? `<div class="empty-state">当前筛选条件下暂无已安装的扩展。前往「🔥 扩展广场」或「🔍 GitHub 全网搜索」一键安装吧！</div>`
+        : `<div class="suite-list" style="max-height:none">
+            ${list
+              .map((it) => {
+                const toggleBusy = state.busyActions.has(`toggle:${it.scope}:${it.kind}:${it.dirName}`);
+                const updateBusy = state.busyActions.has(`update:${it.scope}:${it.kind}:${it.dirName}`);
+                const delBusy = state.busyActions.has(`uninstall:${it.scope}:${it.kind}:${it.dirName}`);
+                const confirming = state.confirmUninstallKey === it.key;
+
+                return `
+                  <div class="suite-item" style="background:var(--bg-card)">
+                    <div class="suite-info">
+                      <div class="suite-name">
+                        <span>${it.kind === "plugin" ? "🔌" : "📘"} ${escapeHtml(it.displayName)}</span>
+                        <span class="tag ${it.enabled ? "badge-green" : "badge-yellow"}">${
+                  it.enabled ? "已启用" : "已停用"
+                }</span>
+                        <span class="tag">${it.scope === "global" ? "全局 Global" : "工作区 Workspace"}</span>
+                        <span class="tag">${it.kind === "plugin" ? "Plugin" : "Skill"}</span>
+                        ${
+                          it.activation?.badgeText
+                            ? `<span class="tag badge-${escapeHtml(
+                                it.activation.badgeTier || "blue"
+                              )}">${escapeHtml(it.activation.badgeText)}</span>`
+                            : ""
+                        }
+                        ${it.isSelf ? '<span class="tag badge-blue">★ 当前市场插件</span>' : ""}
+                      </div>
+                      <div class="suite-desc">${escapeHtml(it.description)}</div>
+                      ${
+                        !it.isSelf && it.enabled && it.activation?.steps?.length
+                          ? `<div style="margin-top:6px;padding:7px 10px;border-radius:6px;background:var(--bg-elevated);font-size:12px;border-left:3px solid ${
+                              it.activation.needsAttention ? "var(--yellow)" : "var(--accent)"
+                            }">
+                              ${it.activation.steps.map((s) => `<div>• ${escapeHtml(s)}</div>`).join("")}
+                            </div>`
+                          : ""
+                      }
+                      <div class="suite-path" style="margin-top:4px">
+                        目录: ${escapeHtml(it.dirName)}
+                        ${
+                          it.source?.repoId
+                            ? ` · 来源: github.com/${escapeHtml(it.source.repoId)}${
+                                it.source.subpath ? ` (${escapeHtml(it.source.subpath)})` : ""
+                              }`
+                            : " · 本地创建/手动安装"
+                        }
+                      </div>
+                    </div>
+
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                      <button class="btn btn-sm"
+                        data-open-folder="${escapeHtml(it.openFolderPath || it.path)}"
+                        title="在系统资源管理器中打开文件夹">📂 ${
+                  it.components?.externalScripts?.length ? "安装器目录" : "打开目录"
+                }</button>
+                      <button class="btn btn-sm"
+                        data-local-doc="${escapeHtml(it.path)}"
+                        data-doc-title="${escapeHtml(it.displayName)}">📄 文档</button>
+                      ${
+                        it.source?.repoId && !it.isSelf
+                          ? `<button class="btn btn-sm"
+                              data-update-item="${escapeHtml(it.dirName)}"
+                              data-kind="${it.kind}"
+                              data-scope="${it.scope}"
+                              ${updateBusy ? "disabled" : ""}>${
+                              updateBusy ? "更新中..." : "🔄 更新"
+                            }</button>`
+                          : ""
+                      }
+                      ${
+                        !it.isSelf
+                          ? `<button class="btn btn-sm"
+                              data-toggle-item="${escapeHtml(it.dirName)}"
+                              data-kind="${it.kind}"
+                              data-scope="${it.scope}"
+                              data-enable="${!it.enabled}"
+                              ${toggleBusy ? "disabled" : ""}>${
+                              toggleBusy ? "处理中..." : it.enabled ? "⏸ 停用" : "▶ 启用"
+                            }</button>`
+                          : ""
+                      }
+                      ${
+                        !it.isSelf
+                          ? confirming
+                            ? `<button class="btn btn-sm btn-danger"
+                                data-confirm-uninstall="${escapeHtml(it.dirName)}"
+                                data-kind="${it.kind}"
+                                data-scope="${it.scope}"
+                                ${delBusy ? "disabled" : ""}>确认卸载?</button>
+                               <button class="btn btn-sm" data-cancel-uninstall="1">取消</button>`
+                            : `<button class="btn btn-sm btn-danger"
+                                data-ask-uninstall="${escapeHtml(it.key)}"
+                                ${delBusy ? "disabled" : ""}>${
+                                delBusy ? "卸载中..." : "🗑 卸载"
+                              }</button>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>`
+    }
+  `;
+}
+
+function renderSettingsTab() {
+  const rl = state.rateLimit;
+  const quotaStr =
+    rl.limit !== null
+      ? `${rl.remaining ?? "?"} / ${rl.limit} (${rl.authenticated ? "已配置 Token 认证" : "匿名模式 + Git 免配额通道"})`
+      : rl.authenticated
+      ? "已配置 GitHub Token（最高 5000 次/小时）"
+      : "免配额就绪（内置 1000+ 中文索引零消耗 + Git 高速直装通道）";
+
+  return `
+    <div class="inspect-box" style="max-width:680px">
+      <h3 style="margin-top:0">⚙️ GitHub API 与下载加速配置</h3>
+
+      <div class="form-group">
+        <label class="form-label">当前检索与下载通道状态</label>
+        <div class="tag badge-blue" style="display:inline-block;padding:5px 10px;font-size:12.5px">
+          ${escapeHtml(quotaStr)}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">GitHub Personal Access Token（可选）</label>
+        <input id="set-gh-token" class="search-input" style="width:100%" type="password" autocomplete="off"
+          placeholder="${
+            state.settings.hasGithubToken
+              ? `已保存 (${state.settings.githubTokenPreview}) — 留空保持不变，输入新值可覆盖`
+              : "粘贴 ghp_... 或 github_pat_... 可将 GitHub API 检索额度提升至 5000 次/小时"
+          }" />
+        <div class="form-hint">
+          Token 仅保存在本机 <code>~/.gemini/antigravity/plugin_data/agy-github-marketplace/settings.json</code>，绝不上传第三方。
+          ${
+            state.settings.hasGithubToken
+              ? `<button class="btn btn-sm btn-danger" id="clear-token-btn" style="margin-left:8px">清除已存 Token</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Git Clone 镜像加速前缀（可选）</label>
+        <input id="set-git-mirror" class="search-input" style="width:100%" type="text" autocomplete="off"
+          placeholder="默认直连留空；例如 https://ghfast.top"
+          value="${escapeHtml(state.settings.gitMirrorPrefix || "")}" />
+        <div class="form-hint">
+          配置后克隆仓库将优先尝试镜像地址，若镜像不可用会自动无缝回退至 GitHub 官方直连。
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">默认安装位置</label>
+        <select id="set-default-scope" class="scope-select" style="padding:7px 10px">
+          <option value="global" ${state.settings.defaultScope === "global" ? "selected" : ""}>
+            全局安装 Global (~/.gemini/config) — 所有项目通用
+          </option>
+          <option value="workspace" ${state.settings.defaultScope === "workspace" ? "selected" : ""}>
+            当前工作区 Workspace (.agents) — 仅当前工程生效
+          </option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+          <input id="set-auto-deps" type="checkbox" ${
+            state.settings.autoInstallDeps !== false ? "checked" : ""
+          } />
+          <span>安装包含 <code>package.json</code> 的插件时自动安装生产运行依赖</span>
+        </label>
+      </div>
+
+      <div style="display:flex;gap:10px;margin-top:16px">
+        <button class="btn btn-primary" id="save-settings-btn">💾 保存设置并刷新缓存</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderModal() {
+  const modalRoot = document.getElementById("modal-root");
+  if (!modalRoot) return;
+  if (!state.modal) {
+    modalRoot.innerHTML = "";
+    return;
+  }
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" id="modal-backdrop">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <span>${escapeHtml(state.modal.title)}</span>
+          <button class="btn btn-sm" id="modal-close-btn">✕ 关闭</button>
+        </div>
+        <div class="modal-body">
+          ${
+            state.modal.loading
+              ? '<div class="muted">正在加载文档内容...</div>'
+              : state.modal.customHtml
+              ? state.modal.customHtml
+              : renderMarkdown(state.modal.markdown)
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Full Shell Render (Only called on initial boot or tab switch)
+// ---------------------------------------------------------------------------
+function renderApp() {
+  const root = document.getElementById("app");
+  if (!root) return;
+
+  let tabBody = "";
+  if (state.activeTab === "featured") tabBody = renderFeaturedTab();
+  else if (state.activeTab === "search") tabBody = renderSearchTab();
+  else if (state.activeTab === "inspect") tabBody = renderInspectTab();
+  else if (state.activeTab === "installed") tabBody = renderInstalledTab();
+  else if (state.activeTab === "settings") tabBody = renderSettingsTab();
+
+  root.innerHTML = `
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="brand">
+            <div class="brand-logo">⚡</div>
+            <div>
+              <span class="brand-title">反重力 GitHub 插件市场</span>
+              <span class="brand-badge">全中文简介 · 千级扩展一键直装</span>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <select id="header-scope-select" class="scope-select" title="选择一键安装的目标范围">
+              <option value="global" ${state.installScope === "global" ? "selected" : ""}>
+                安装到: 全局 (~/.gemini/config)
+              </option>
+              ${
+                state.hasWorkspace
+                  ? `<option value="workspace" ${
+                      state.installScope === "workspace" ? "selected" : ""
+                    }>安装到: 当前工作区 (.agents)</option>`
+                  : ""
+              }
+            </select>
+            <button class="pill-stat" id="header-quota-pill" title="点击打开设置">${escapeHtml(
+              computeQuotaLabel()
+            )}</button>
+            <button class="btn btn-sm" id="header-refresh-btn" title="刷新状态">↻</button>
+          </div>
+        </div>
+
+        <nav class="nav-tabs">
+          <button class="nav-tab ${state.activeTab === "featured" ? "active" : ""}" data-tab="featured">
+            🔥 扩展广场 <span id="tab-count-featured" class="tab-count">${state.catalogStats.total}</span>
+          </button>
+          <button class="nav-tab ${state.activeTab === "search" ? "active" : ""}" data-tab="search">
+            🔍 GitHub 全网搜索
+          </button>
+          <button class="nav-tab ${state.activeTab === "inspect" ? "active" : ""}" data-tab="inspect">
+            📦 仓库解析直装
+          </button>
+          <button class="nav-tab ${state.activeTab === "installed" ? "active" : ""}" data-tab="installed">
+            🧩 已安装管理 <span id="tab-count-installed" class="tab-count">${state.installed.length}</span>
+          </button>
+          <button class="nav-tab ${state.activeTab === "settings" ? "active" : ""}" data-tab="settings">
+            ⚙️ 设置与加速
+          </button>
+        </nav>
+      </header>
+
+      <main class="main-content">${tabBody}</main>
+    </div>
+  `;
+
+  renderModal();
+  renderToasts();
+}
+
+function handleCatalogInputCommit(val) {
+  state.catalogQuery = val;
+  clearTimeout(catalogDebounceTimer);
+  catalogDebounceTimer = setTimeout(() => {
+    fetchCatalogPage(1);
+  }, 180);
+}
+
+function attachGlobalListeners() {
+  // 1. IME Composition Lifecycle Listeners (Fixes Chinese Pinyin turning into raw English letters!)
+  document.addEventListener("compositionstart", (e) => {
+    if (e.target?.id) {
+      imeComposingInputs.add(e.target.id);
+    }
+  });
+
+  document.addEventListener("compositionend", (e) => {
+    const t = e.target;
+    if (!t?.id) return;
+    imeComposingInputs.delete(t.id);
+
+    if (t.id === "catalog-search-input") {
+      handleCatalogInputCommit(t.value);
+    } else if (t.id === "gh-search-input") {
+      state.searchQuery = t.value;
+    } else if (t.id === "inspect-url-input") {
+      state.inspectInput = t.value;
+    } else if (t.id === "inspect-sub-filter") {
+      state.inspectSubFilter = t.value;
+      smartRefreshView();
+    }
+  });
+
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!t?.id) return;
+    // CRITICAL: Do NOT trigger search or DOM updates while Pinyin IME is composing!
+    if (e.isComposing || imeComposingInputs.has(t.id)) {
+      return;
+    }
+
+    if (t.id === "catalog-search-input") {
+      handleCatalogInputCommit(t.value);
+    } else if (t.id === "gh-search-input") {
+      state.searchQuery = t.value;
+    } else if (t.id === "inspect-url-input") {
+      state.inspectInput = t.value;
+    } else if (t.id === "inspect-sub-filter") {
+      state.inspectSubFilter = t.value;
+      smartRefreshView();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    // Ignore Enter while selecting IME candidates (`isComposing` or keyCode 229)
+    if (e.isComposing || e.keyCode === 229 || (e.target?.id && imeComposingInputs.has(e.target.id))) {
+      return;
+    }
+    if (e.key !== "Enter") return;
+    const t = e.target;
+    if (t.id === "gh-search-input") {
+      e.preventDefault();
+      state.searchQuery = t.value;
+      runGitHubSearch(1, true);
+    } else if (t.id === "inspect-url-input") {
+      e.preventDefault();
+      openRepoInspector(t.value, true);
+    } else if (t.id === "catalog-search-input") {
+      e.preventDefault();
+      clearTimeout(catalogDebounceTimer);
+      state.catalogQuery = t.value;
+      fetchCatalogPage(1);
+    }
+  });
+
+  document.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.id === "header-scope-select") {
+      state.installScope = t.value;
+    } else if (t.id === "catalog-sort-select") {
+      state.catalogSort = t.value;
+      fetchCatalogPage(1);
+    } else if (t.id === "gh-sort-select") {
+      state.searchSort = t.value;
+      runGitHubSearch(1);
+    }
+  });
+
+  document.addEventListener("click", async (e) => {
+    const target = e.target.closest("button, a");
+    if (!target) {
+      if (e.target?.id === "modal-backdrop") {
+        state.modal = null;
+        renderModal();
+      }
+      return;
+    }
+
+    const extUrl = target.getAttribute("data-ext-url");
+    if (extUrl) {
+      e.preventDefault();
+      bridge.openExternal(extUrl);
+      return;
+    }
+
+    const tab = target.getAttribute("data-tab");
+    if (tab) {
+      state.activeTab = tab;
+      state.confirmUninstallKey = "";
+      renderApp();
+      if (tab === "search" && !state.searchExecuted && !state.searchLoading) {
+        runGitHubSearch(1);
+      }
+      return;
+    }
+
+    if (target.id === "header-quota-pill") {
+      state.activeTab = "settings";
+      renderApp();
+      return;
+    }
+
+    if (target.id === "header-refresh-btn" || target.id === "refresh-installed-btn") {
+      await refreshBootstrap();
+      showToast("已刷新本地与索引状态", "info");
+      return;
+    }
+
+    if (target.id === "sync-cloud-btn") {
+      await syncCloudRegistry();
+      return;
+    }
+
+    if (target.getAttribute("data-jump-gh")) {
+      state.activeTab = "search";
+      state.searchQuery = state.catalogQuery.trim();
+      renderApp();
+      await runGitHubSearch(1);
+      return;
+    }
+
+    // Catalog kind filter, category chip & pagination
+    const kindF = target.getAttribute("data-kind-filter");
+    if (kindF) {
+      state.catalogKind = kindF;
+      await fetchCatalogPage(1);
+      return;
+    }
+
+    const cat = target.getAttribute("data-cat");
+    if (cat) {
+      state.catalogCategory = cat;
+      await fetchCatalogPage(1);
+      return;
+    }
+
+    const catPageAttr = target.getAttribute("data-cat-page");
+    if (catPageAttr) {
+      const nextP = Number(catPageAttr);
+      if (nextP >= 1 && nextP <= state.catalogTotalPages) {
+        await fetchCatalogPage(nextP);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      return;
+    }
+
+    // Favorite toggle
+    const favId = target.getAttribute("data-fav");
+    if (favId) {
+      try {
+        const res = await bridge.callTool("mp_toggle_favorite", { repoId: favId });
+        state.favorites = res.favorites || [];
+        if (state.catalogKind === "favorites") {
+          await fetchCatalogPage(1);
+        } else {
+          smartRefreshView();
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+
+    // Catalog card direct install
+    const catInstallRepo = target.getAttribute("data-catalog-install");
+    if (catInstallRepo) {
+      await triggerInstall({
+        repoInput: catInstallRepo,
+        subpath: target.getAttribute("data-subpath") || "",
+        installKind: target.getAttribute("data-kind") || "auto",
+        targetSlug: target.getAttribute("data-slug") || "",
+      });
+      return;
+    }
+
+    // GitHub Search presets & pagination
+    const preset = target.getAttribute("data-preset");
+    if (preset) {
+      state.searchPreset = preset;
+      await runGitHubSearch(1);
+      return;
+    }
+    if (target.id === "gh-search-submit-btn") {
+      const inp = document.getElementById("gh-search-input");
+      if (inp) state.searchQuery = inp.value;
+      await runGitHubSearch(1, true);
+      return;
+    }
+    if (target.id === "search-prev-btn" && state.searchPage > 1) {
+      await runGitHubSearch(state.searchPage - 1);
+      return;
+    }
+    if (target.id === "search-next-btn") {
+      await runGitHubSearch(state.searchPage + 1);
+      return;
+    }
+
+    // Inspect Repo button
+    const inspectRepo = target.getAttribute("data-inspect");
+    if (inspectRepo) {
+      await openRepoInspector(inspectRepo);
+      return;
+    }
+    if (target.id === "inspect-submit-btn") {
+      const inp = document.getElementById("inspect-url-input");
+      await openRepoInspector(inp ? inp.value : state.inspectInput, true);
+      return;
+    }
+
+    // Quick / Full / Subpath Install buttons
+    const quickRepo = target.getAttribute("data-quick-install");
+    if (quickRepo) {
+      await triggerInstall({ repoInput: quickRepo, installKind: "auto" });
+      return;
+    }
+
+    const fullPluginRepo = target.getAttribute("data-install-full-plugin");
+    if (fullPluginRepo) {
+      await triggerInstall({ repoInput: fullPluginRepo, installKind: "plugin" });
+      return;
+    }
+
+    const subPluginRepo = target.getAttribute("data-install-subplugin");
+    if (subPluginRepo) {
+      await triggerInstall({
+        repoInput: subPluginRepo,
+        subpath: target.getAttribute("data-subpath") || "",
+        installKind: "plugin",
+        targetSlug: target.getAttribute("data-slug") || "",
+      });
+      return;
+    }
+
+    const skillRepo = target.getAttribute("data-install-skill");
+    if (skillRepo) {
+      await triggerInstall({
+        repoInput: skillRepo,
+        subpath: target.getAttribute("data-subpath") || "",
+        installKind: "skill",
+        targetSlug: target.getAttribute("data-slug") || "",
+      });
+      return;
+    }
+
+    // Preview SKILL.md or Local Doc
+    const previewRepo = target.getAttribute("data-preview-skill");
+    if (previewRepo) {
+      await previewRemoteSkill(
+        previewRepo,
+        target.getAttribute("data-skill-file") || "SKILL.md",
+        target.getAttribute("data-ref") || ""
+      );
+      return;
+    }
+
+    const openFolderPath = target.getAttribute("data-open-folder");
+    if (openFolderPath) {
+      try {
+        const res = await bridge.callTool("mp_open_folder", { itemPath: openFolderPath });
+        showToast(res.message || "已打开文件夹", "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+
+    if (target.getAttribute("data-goto-installed")) {
+      state.modal = null;
+      state.activeTab = "installed";
+      renderApp();
+      return;
+    }
+
+    const localDocPath = target.getAttribute("data-local-doc");
+    if (localDocPath) {
+      await previewLocalDoc(target.getAttribute("data-doc-title") || "说明文档", localDocPath);
+      return;
+    }
+
+    if (target.id === "modal-close-btn") {
+      state.modal = null;
+      renderModal();
+      return;
+    }
+
+    // Installed tab filters & actions
+    const instFilter = target.getAttribute("data-inst-filter");
+    if (instFilter) {
+      state.installedFilter = instFilter;
+      renderApp();
+      return;
+    }
+
+    const toggleDir = target.getAttribute("data-toggle-item");
+    if (toggleDir) {
+      await triggerToggle({
+        kind: target.getAttribute("data-kind"),
+        scope: target.getAttribute("data-scope"),
+        dirName: toggleDir,
+        enable: target.getAttribute("data-enable") === "true",
+      });
+      return;
+    }
+
+    const updateDir = target.getAttribute("data-update-item");
+    if (updateDir) {
+      await triggerUpdate({
+        kind: target.getAttribute("data-kind"),
+        scope: target.getAttribute("data-scope"),
+        dirName: updateDir,
+      });
+      return;
+    }
+
+    const askUninstall = target.getAttribute("data-ask-uninstall");
+    if (askUninstall) {
+      state.confirmUninstallKey = askUninstall;
+      renderApp();
+      return;
+    }
+    if (target.getAttribute("data-cancel-uninstall")) {
+      state.confirmUninstallKey = "";
+      renderApp();
+      return;
+    }
+    const confirmDir = target.getAttribute("data-confirm-uninstall");
+    if (confirmDir) {
+      await triggerUninstall({
+        kind: target.getAttribute("data-kind"),
+        scope: target.getAttribute("data-scope"),
+        dirName: confirmDir,
+      });
+      return;
+    }
+
+    // Settings Save / Clear Token
+    if (target.id === "save-settings-btn") {
+      const tokenVal = document.getElementById("set-gh-token")?.value ?? "";
+      const mirrorVal = document.getElementById("set-git-mirror")?.value ?? "";
+      const scopeVal = document.getElementById("set-default-scope")?.value ?? "global";
+      const autoDeps = Boolean(document.getElementById("set-auto-deps")?.checked);
+      try {
+        const res = await bridge.callTool("mp_save_settings", {
+          githubToken: tokenVal.trim() ? tokenVal.trim() : "__KEEP__",
+          gitMirrorPrefix: mirrorVal,
+          defaultScope: scopeVal,
+          autoInstallDeps: autoDeps,
+        });
+        state.settings = res.settings || state.settings;
+        if (res.rateLimit) state.rateLimit = res.rateLimit;
+        state.installScope =
+          state.settings.defaultScope === "workspace" && state.hasWorkspace
+            ? "workspace"
+            : "global";
+        showToast(res.message || "设置已保存", "success");
+        renderApp();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+
+    if (target.id === "clear-token-btn") {
+      try {
+        const res = await bridge.callTool("mp_save_settings", { githubToken: "" });
+        state.settings = res.settings || state.settings;
+        if (res.rateLimit) state.rateLimit = res.rateLimit;
+        showToast("已清除保存的 GitHub Token", "info");
+        renderApp();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    }
+  });
+}
+
+async function boot() {
+  attachGlobalListeners();
+  renderApp();
+  try {
+    await bridge.connect();
+    const bootData = await bridge.callTool("mp_bootstrap", {
+      initialTab: state.activeTab,
+      initialQuery: state.catalogQuery,
+    });
+    applyBootstrapPayload(bootData);
+    renderApp();
+
+    if (state.activeTab === "search" && state.searchQuery) {
+      await runGitHubSearch(1);
+    } else if (state.activeTab === "inspect" && state.inspectInput) {
+      await openRepoInspector(state.inspectInput);
+    }
+  } catch (err) {
+    showToast(`初始化连接异常: ${err.message}`, "error");
+  }
+}
+
+boot();

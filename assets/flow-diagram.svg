@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <rect width="1200" height="320" rx="16" fill="#0f131f" stroke="#283149" stroke-width="1.5"/>
+
+  <text x="600" y="38" fill="#f8fafc" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="800" text-anchor="middle">三类扩展从下载到生效全流程（清晰知道装完去哪用）</text>
+
+  <!-- Step 1: Sources -->
+  <g transform="translate(40, 68)">
+    <rect width="310" height="216" rx="12" fill="#171c2d" stroke="#3b82f6" stroke-width="1.5"/>
+    <text x="155" y="34" fill="#60a5fa" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="800" text-anchor="middle">1. 海量来源检索</text>
+    <rect x="20" y="52" width="270" height="40" rx="8" fill="#1f263d"/>
+    <text x="155" y="77" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">🔥 扩展广场（1,037+ 中文插件与技能）</text>
+    <rect x="20" y="104" width="270" height="40" rx="8" fill="#1f263d"/>
+    <text x="155" y="129" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">🔍 GitHub 全网实时搜索（自动翻译简介）</text>
+    <rect x="20" y="156" width="270" height="40" rx="8" fill="#1f263d"/>
+    <text x="155" y="181" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">📦 粘贴任意 GitHub URL 拆包单选</text>
+  </g>
+
+  <!-- Arrow 1 -->
+  <path d="M362 176h46m-10-8l10 8-10 8" fill="none" stroke="#6366f1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Step 2: Smart Engine -->
+  <g transform="translate(422, 68)">
+    <rect width="336" height="216" rx="12" fill="#171c2d" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="168" y="34" fill="#a78bfa" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="800" text-anchor="middle">2. 智能适配与免配额安装引擎</text>
+    <rect x="20" y="52" width="296" height="40" rx="8" fill="#1f263d"/>
+    <text x="168" y="77" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">⚡ REST API + Git 无树克隆双引擎免限流</text>
+    <rect x="20" y="104" width="296" height="40" rx="8" fill="#1f263d"/>
+    <text x="168" y="129" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">🔄 多平台清单自动转反重力原生 plugin.json</text>
+    <rect x="20" y="156" width="296" height="40" rx="8" fill="#1f263d"/>
+    <text x="168" y="181" fill="#e2e8f0" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="middle">📌 自动补齐左上角 SIDEBAR 入口 + 防目录锁</text>
+  </g>
+
+  <!-- Arrow 2 -->
+  <path d="M770 176h46m-10-8l10 8-10 8" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Step 3: 3 Activation Surfaces -->
+  <g transform="translate(830, 68)">
+    <rect width="330" height="216" rx="12" fill="#171c2d" stroke="#10b981" stroke-width="1.5"/>
+    <text x="165" y="34" fill="#34d399" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="800" text-anchor="middle">3. 装完即用（按类型清晰归位）</text>
+    <rect x="18" y="52" width="294" height="44" rx="8" fill="rgba(16,185,129,0.14)"/>
+    <text x="165" y="71" fill="#6ee7b7" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">🖥️ 带界面插件（监控看板 / 状态栏等）</text>
+    <text x="165" y="88" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" text-anchor="middle">直接出现在左上角「插件」栏，点击即打开</text>
+
+    <rect x="18" y="104" width="294" height="44" rx="8" fill="rgba(59,130,246,0.14)"/>
+    <text x="165" y="123" fill="#93c5fd" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">📘 AI 技能包（SKILL.md / 规则）</text>
+    <text x="165" y="140" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" text-anchor="middle">无独立窗口，在聊天框直接提问即自动调用</text>
+
+    <rect x="18" y="156" width="294" height="44" rx="8" fill="rgba(245,158,11,0.14)"/>
+    <text x="165" y="175" fill="#fcd34d" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" text-anchor="middle">🛠️ 桌面补丁型（壁纸 / 悬浮挂件）</text>
+    <text x="165" y="192" fill="#cbd5e1" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" text-anchor="middle">一键打开独立免锁安装器目录，按提示运行脚本</text>
+  </g>
+</svg>

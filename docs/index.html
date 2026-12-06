@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>反重力 GitHub 插件与技能市场 — 可视化使用指南</title>
+  <style>
+    :root {
+      --bg: #0b0e17;
+      --card: #141927;
+      --elevated: #1c2336;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --sub: #94a3b8;
+      --accent: #6366f1;
+      --accent2: #06b6d4;
+      --green: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 18% 0%, rgba(99,102,241,0.18), transparent 42%),
+                  radial-gradient(circle at 85% 12%, rgba(6,182,212,0.14), transparent 38%),
+                  var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    .container { max-width: 1120px; margin: 0 auto; padding: 40px 20px 80px; }
+    .hero {
+      text-align: center;
+      padding: 36px 24px 42px;
+      border-radius: 22px;
+      background: linear-gradient(145deg, rgba(20,25,39,0.92), rgba(15,20,32,0.95));
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .hero-badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(99,102,241,0.18);
+      border: 1px solid rgba(99,102,241,0.4);
+      color: #a5b4fc;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(28px, 4vw, 42px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .hero-sub {
+      color: var(--sub);
+      font-size: 16.5px;
+      max-width: 720px;
+      margin: 0 auto 26px;
+    }
+    .cmd-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 16px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13.5px;
+      color: #e2e8f0;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .copy-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .section-title {
+      font-size: 24px;
+      font-weight: 800;
+      margin: 52px 0 18px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .step-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      position: relative;
+    }
+    .step-num {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #fff;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 12px;
+    }
+    .step-card h3 { margin: 0 0 8px; font-size: 17px; }
+    .step-card p { margin: 0; color: var(--sub); font-size: 14px; }
+
+    /* Interactive Simulator */
+    .sim-shell {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.4);
+    }
+    .sim-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 14px 18px 0;
+      background: #101420;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+    }
+    .sim-tab {
+      background: transparent;
+      border: none;
+      border-bottom: 3px solid transparent;
+      color: var(--sub);
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sim-tab.active {
+      color: #818cf8;
+      border-bottom-color: var(--accent);
+    }
+    .sim-body {
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 22px;
+      align-items: center;
+    }
+    @media (max-width: 820px) {
+      .sim-body { grid-template-columns: 1fr; }
+    }
+    .sim-mockup {
+      background: #0d111b;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-right: 6px;
+    }
+    .tag-green { background: rgba(16,185,129,0.16); color: #34d399; }
+    .tag-blue { background: rgba(59,130,246,0.16); color: #60a5fa; }
+    .tag-amber { background: rgba(245,158,11,0.16); color: #fbbf24; }
+    code {
+      background: rgba(255,255,255,0.08);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 12.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .faq-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    .faq-q {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      color: var(--text);
+      padding: 16px 20px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .faq-a {
+      padding: 0 20px 16px;
+      color: var(--sub);
+      font-size: 14px;
+      display: none;
+    }
+    .faq-item.open .faq-a { display: block; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <section class="hero">
+      <div class="hero-badge">⚡ Google Antigravity 原生开源插件市场</div>
+      <h1>反重力 GitHub 插件与技能市场</h1>
+      <p class="hero-sub">
+        内置 <strong>1,037+ 全中文简介</strong> 插件与 <code>SKILL.md</code> 技能库 · 支持 GitHub 全网实时检索自动翻译 · 任意仓库拆包单选安装 · 带界面插件自动挂载至反重力左上角「插件」栏！
+      </p>
+      <div class="cmd-box">
+        <span id="clone-cmd">git clone https://github.com/anshang1766/agy-github-marketplace.git &amp;&amp; cd agy-github-marketplace &amp;&amp; npm run install:global</span>
+        <button class="copy-btn" onclick="copyInstallCmd(this)">复制一键安装命令</button>
+      </div>
+    </section>
+
+    <h2 class="section-title">🚀 三步极速上手</h2>
+    <div class="steps-grid">
+      <div class="step-card">
+        <div class="step-num">1</div>
+        <h3>一键安装到反重力</h3>
+        <p>
+          Windows 用户克隆或下载解压后直接双击运行 <code>一键安装到反重力.bat</code>（macOS / Linux 运行 <code>./install.sh</code>），脚本会自动构建单文件面板并注册到 <code>~/.gemini/config/plugins/</code>，无需手动改任何配置文件。
+        </p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">2</div>
+        <h3>从左上角「插件」栏打开市场</h3>
+        <p>
+          打开 Google Antigravity 客户端，在左侧边栏 <strong>「插件」</strong> 下方点击 <strong>「⚡ GitHub 插件市场」</strong>（或在任意聊天框对 AI 说 <em>“打开插件市场”</em>）即可进入可视化商店。
+        </p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">3</div>
+        <h3>搜索、单选并一键直装</h3>
+        <p>
+          支持用中文（如 <code>配额</code>、<code>壁纸</code>、<code>文档</code>、<code>数据库</code>）直接搜索，点击 <strong>「一键安装」</strong> 即可完成下载、多平台清单自动适配与侧边栏自动挂载！
+        </p>
+      </div>
+    </div>
+
+    <h2 class="section-title">🖥️ 五大核心界面交互导览（点击下方页签体验）</h2>
+    <div class="sim-shell">
+      <div class="sim-tabs">
+        <button class="sim-tab active" onclick="switchTour(0, this)">🔥 扩展广场 (1037)</button>
+        <button class="sim-tab" onclick="switchTour(1, this)">🔍 GitHub 全网搜索</button>
+        <button class="sim-tab" onclick="switchTour(2, this)">📦 仓库拆包直装</button>
+        <button class="sim-tab" onclick="switchTour(3, this)">🧩 已安装管理</button>
+        <button class="sim-tab" onclick="switchTour(4, this)">⚙️ 设置与免配额加速</button>
+      </div>
+      <div class="sim-body" id="tour-content"></div>
+    </div>
+
+    <h2 class="section-title">🧭 装完插件后去哪里打开？（三类扩展对照表）</h2>
+    <div class="steps-grid">
+      <div class="step-card">
+        <span class="tag tag-green">类型 A · 可视化面板插件</span>
+        <h3 style="margin-top:10px">监控看板 / 状态栏 / 控制台</h3>
+        <p>
+          市场安装器会自动为其注入 <code>SIDEBAR</code> 入口。安装后直接看反重力<strong>左上角「插件」列表</strong>，点击该插件名字即可进入它的可视化界面！
+        </p>
+      </div>
+      <div class="step-card">
+        <span class="tag tag-blue">类型 B · AI 技能包 (SKILL.md)</span>
+        <h3 style="margin-top:10px">Word/PDF 处理 / 前端设计 / TDD</h3>
+        <p>
+          这类是给 AI 大脑增强专业能力的知识与脚本包，<strong>本身没有独立弹窗窗口</strong>。装完后直接在聊天框向反重力提对应需求（如“帮我生成一份带排版的 Word 文档”），AI 就会自动激活它！
+        </p>
+      </div>
+      <div class="step-card">
+        <span class="tag tag-amber">类型 C · 系统补丁增强型</span>
+        <h3 style="margin-top:10px">全窗壁纸 / 桌面悬浮挂件</h3>
+        <p>
+          出于安全沙箱隔离，市场不会在后台偷偷篡改客户端核心文件。安装这类带 <code>.bat</code> / <code>.cmd</code> 的插件后，市场会自动生成<strong>免占用锁的独立安装器副本目录</strong>，弹窗点击「打开独立安装器目录」，彻底退出反重力（含右下角托盘）后双击脚本即可生效。
+        </p>
+      </div>
+    </div>
+
+    <h2 class="section-title">❓ 常见问题速查 (FAQ)</h2>
+    <div class="faq-item open">
+      <button class="faq-q" onclick="this.parentElement.classList.toggle('open')">
+        <span>Q1：不填 GitHub Token 会因为每小时 60 次 API 限制无法安装吗？</span>
+        <span>▾</span>
+      </button>
+      <div class="faq-a">
+        <strong>完全不会！</strong> 一方面内置的 1,037+ 中文插件与技能索引全部在本地内存毫秒级检索（0 次 API 消耗）；另一方面安装与仓库解析内置了 <strong>Git 无树克隆（Treeless Clone）免配额高速回退通道</strong>，即使匿名 REST API 额度为 0/60，依然可以正常解析仓库和一键安装。
+      </div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" onclick="this.parentElement.classList.toggle('open')">
+        <span>Q2：支持安装 Claude Code 或通用 SKILL.md 技能仓库吗？</span>
+        <span>▾</span>
+      </button>
+      <div class="faq-a">
+        <strong>原生支持！</strong> 安装器会自动识别 <code>.claude-plugin/plugin.json</code>、<code>gemini-extension.json</code>、<code>.mcp.json</code>、<code>hooks/hooks.json</code> 及嵌套的 <code>SKILL.md</code>，自动转换为符合反重力规范的 <code>plugin.json</code> 或独立技能目录。
+      </div>
+    </div>
+    <div class="faq-item">
+      <button class="faq-q" onclick="this.parentElement.classList.toggle('open')">
+        <span>Q3：停用或卸载插件会弄坏反重力原有的 config.json 设置吗？</span>
+        <span>▾</span>
+      </button>
+      <div class="faq-a">
+        <strong>绝对不会！</strong> 本市场的「⏸ 停用 / ▶ 启用」采用原子目录迁移机制（在 <code>plugins/</code> 与 <code>plugins-disabled/</code> 之间无损移入移出），全程不篡改反重力的 <code>config.json</code> 用户配置文件。
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tours = [
+      {
+        title: "🔥 扩展广场：1,037+ 全中文插件与技能开箱即逛",
+        points: [
+          "涵盖 <strong>649 个反重力插件</strong> 与 <strong>388 个可独立单装的专业 Skill 技能</strong>，全部配有精翻简体中文简介。",
+          "输入框内置中文输入法（IME）组字保护与局部刷新机制，敲击中文拼音丝滑不跳字，支持中英文双语混合检索。",
+          "支持按「侧边栏可视化面板」「MCP 工具」「前端/UI」「安全审计」「AI/文档」等 10 大分类筛选，也可点右上角「🔄 同步云端最新源」一键拉取新发布的社区插件。"
+        ],
+        demo: `
+          <div style="font-weight:700;margin-bottom:10px">🔎 搜索示例：输入「配额」或「文档」</div>
+          <div style="padding:12px;border-radius:9px;background:#151b2b;border:1px solid var(--border);margin-bottom:10px">
+            <div style="display:flex;justify-content:space-between"><strong>Qufu 模型配额实时监控</strong><span class="tag tag-blue">🖥️ 可视化插件</span></div>
+            <div style="color:var(--sub);font-size:12.5px;margin-top:4px">零 Token 本地配额监控面板，追踪多模型 5 小时及每周限额秒级倒计时。</div>
+          </div>
+          <div style="padding:12px;border-radius:9px;background:#151b2b;border:1px solid var(--border)">
+            <div style="display:flex;justify-content:space-between"><strong>docx — Word 文档处理技能</strong><span class="tag tag-green">📘 Skill 技能</span></div>
+            <div style="color:var(--sub);font-size:12.5px;margin-top:4px">创建、读取、编辑与专业排版 Word (.docx) 文档，支持目录、表格与批注修订。</div>
+          </div>
+        `
+      },
+      {
+        title: "🔍 GitHub 全网实时搜索：连接全球数万开源仓库",
+        points: [
+          "当你想找最新小众工具时，直接在全网搜索页输入任意关键词，实时检索 GitHub 开源仓库。",
+          "提供「全部 Agent 生态」「反重力专属」「Agent Skills」「多平台插件/MCP」「全网自由搜索」五种精准预设。",
+          "搜出来的英文仓库简介由内置翻译模块<strong>自动实时翻译为中文</strong>并本地缓存，彻底告别满屏英文看不懂！"
+        ],
+        demo: `
+          <div style="font-weight:700;margin-bottom:10px">🌐 实时检索 + 自动汉化简介</div>
+          <div style="padding:12px;border-radius:9px;background:#151b2b;border:1px solid var(--border)">
+            <div><strong>playwright-skill</strong> · ⭐ 1.8k</div>
+            <div style="color:#a5b4fc;font-size:12.5px;margin-top:6px">✨ 自动翻译中文简介：基于 Playwright 的端到端网页自动化测试、表单交互与截图验证技能包。</div>
+            <div style="margin-top:10px;display:flex;gap:8px">
+              <span class="tag tag-blue">📂 解析内部套件/Skill</span>
+              <span class="tag tag-green">⚡ 一键直装</span>
+            </div>
+          </div>
+        `
+      },
+      {
+        title: "📦 仓库拆包直装：粘贴任意 URL，只挑你要的那一个 Skill",
+        points: [
+          "遇到包含几十甚至三百个技能的巨型合集仓库（如 <code>anthropics/skills</code>、<code>obra/superpowers</code>），无需把几百个用不到的技能全塞进环境！",
+          "粘贴仓库链接点击「🔬 深度解析仓库」，自动列出里面每一个子插件和每一个 <code>SKILL.md</code>。",
+          "支持在线点击「预览 SKILL.md」阅读源码，看中哪个点「单独安装此 Skill」，通过稀疏检出仅下载那一个技能文件夹！"
+        ],
+        demo: `
+          <div style="font-weight:700;margin-bottom:10px">📂 anthropics/skills 拆包清单示例（19 个 Skill）</div>
+          <div style="padding:10px 12px;border-radius:8px;background:#151b2b;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
+            <span>📘 <strong>frontend-design</strong> <small style="color:var(--sub)">skills/frontend-design</small></span>
+            <span class="tag tag-green">单独安装此 Skill</span>
+          </div>
+          <div style="padding:10px 12px;border-radius:8px;background:#151b2b;display:flex;justify-content:space-between;align-items:center">
+            <span>📘 <strong>pdf</strong> <small style="color:var(--sub)">skills/pdf</small></span>
+            <span class="tag tag-green">单独安装此 Skill</span>
+          </div>
+        `
+      },
+      {
+        title: "🧩 已安装管理：状态一目了然，一键启停、更新与打开目录",
+        points: [
+          "统一扫描管理全局（<code>~/.gemini/config</code>）与当前项目工作区（<code>.agents</code>）下安装的所有插件和独立技能。",
+          "每张卡片清晰标注该扩展的使用方式（如「左上角插件栏已挂载」「对话自动触发」「需运行独立安装脚本」）。",
+          "支持一键打开本地目录、查看本地 README 文档、从 GitHub 拉取最新更新、无损停用/启用与安全卸载。"
+        ],
+        demo: `
+          <div style="font-weight:700;margin-bottom:10px">🧩 本地扩展卡片示例</div>
+          <div style="padding:12px;border-radius:9px;background:#151b2b;border:1px solid var(--border)">
+            <div><strong>🔌 Antigravity-Background</strong> <span class="tag tag-green">已启用</span> <span class="tag tag-blue">左上角「插件」栏已挂载</span></div>
+            <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">
+              <code>📂 打开目录</code> <code>📄 文档</code> <code>🔄 更新</code> <code>⏸ 停用</code> <code>🗑 卸载</code>
+            </div>
+          </div>
+        `
+      },
+      {
+        title: "⚙️ 设置与加速：可选 Token 扩容与 Git 镜像无缝回退",
+        points: [
+          "支持可选填入免费只读 GitHub Personal Access Token，将 GitHub 全网搜索频率上限提升至 5,000 次/小时（仅保存在本机私有数据目录）。",
+          "支持配置自定义 Git 克隆加速镜像前缀（如遇镜像失效会自动回退 GitHub 官方直连）。",
+          "支持切换默认安装位置（全局所有工程通用 vs 仅当前项目工作区生效）。"
+        ],
+        demo: `
+          <div style="font-weight:700;margin-bottom:10px">⚙️ 双通道网络韧性设计</div>
+          <div style="padding:12px;border-radius:9px;background:#151b2b;border:1px solid var(--border);font-size:13px;color:var(--sub)">
+            <div>✅ 彻底弃用国内易超时的 <code>raw.githubusercontent.com</code></div>
+            <div style="margin-top:6px">✅ API 限流时自动无缝切换 <code>git --filter=blob:none</code> 高速通道</div>
+            <div style="margin-top:6px">✅ Windows 运行中插件热更新原位覆盖，告别 <code>EBUSY</code> 报错</div>
+          </div>
+        `
+      }
+    ];
+
+    function switchTour(idx, btn) {
+      document.querySelectorAll(".sim-tab").forEach((b) => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      const t = tours[idx];
+      document.getElementById("tour-content").innerHTML = `
+        <div>
+          <h3 style="margin-top:0;font-size:19px">${t.title}</h3>
+          <ul style="padding-left:20px;color:var(--sub);font-size:14.5px">
+            ${t.points.map((p) => `<li style="margin-bottom:10px">${p}</li>`).join("")}
+          </ul>
+        </div>
+        <div class="sim-mockup">${t.demo}</div>
+      `;
+    }
+
+    function copyInstallCmd(btn) {
+      const txt = document.getElementById("clone-cmd").textContent;
+      navigator.clipboard.writeText(txt).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "✅ 已复制！";
+        setTimeout(() => (btn.textContent = old), 2000);
+      });
+    }
+
+    switchTour(0);
+  </script>
+</body>
+</html>

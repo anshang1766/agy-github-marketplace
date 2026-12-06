@@ -1,0 +1,32 @@
+{
+  "name": "agy-github-marketplace",
+  "version": "1.1.0",
+  "description": "反重力开源插件与 Skill 技能市场：内置 1,037+ 全中文扩展索引，支持 GitHub 全网实时检索自动翻译、多生态仓库拆包直装与左上角侧边栏自动挂载。",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "anshang1766",
+    "email": "caixiao1766@gmail.com",
+    "url": "https://github.com/anshang1766"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anshang1766/agy-github-marketplace.git"
+  },
+  "homepage": "https://github.com/anshang1766/agy-github-marketplace",
+  "scripts": {
+    "build:seed": "node scripts/build-seed-catalog.mjs",
+    "build:ui": "node scripts/build-ui.mjs",
+    "start:web": "node server/standalone.mjs",
+    "install:global": "node scripts/install-self.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.2.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
