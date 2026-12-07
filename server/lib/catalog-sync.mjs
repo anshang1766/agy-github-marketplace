@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeSlug } from "./repo-scanner.mjs";
+import { expandSearchIntent, scoreCatalogItemMatch } from "./search-expander.mjs";
 import { hasChinese } from "./translator.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,10 +40,17 @@ const GITHUB_DISCOVERY_QUERIES = [
   { query: "antigravity plugin stars:>5", sort: "updated", page: 1 },
   { query: "antigravity plugin stars:>5", sort: "updated", page: 2 },
   { query: "antigravity skill stars:>10", sort: "updated", page: 1 },
+  { query: "antigravity splash", sort: "stars", page: 1 },
+  { query: "antigravity 开机", sort: "stars", page: 1 },
+  { query: "antigravity 启动动画", sort: "stars", page: 1 },
+  { query: "antigravity boot animation", sort: "stars", page: 1 },
+  { query: "antigravity theme", sort: "stars", page: 1 },
+  { query: "antigravity background", sort: "stars", page: 1 },
+  { query: "antigravity cleaner", sort: "stars", page: 1 },
 ];
 
 const EXTENSION_SIGNAL_RE =
-  /plugin|skill|sidecar|mcp|theme|quota|observer|cockpit|bridge|router|kit|agent|extension|i18n|status|panel|插件|技能|汉化|皮肤|主题|配额|额度|监控|挂件|桌宠|观察|路由|市场|助手/i;
+  /plugin|skill|sidecar|mcp|theme|quota|observer|cockpit|bridge|router|kit|agent|extension|i18n|status|panel|splash|boot|animation|intro|wallpaper|background|patch|mod|custom|launcher|cleaner|powerline|statusline|mobile|hud|插件|技能|汉化|皮肤|主题|配额|额度|监控|挂件|桌宠|观察|路由|市场|助手|开机|启动|开屏|动画|壁纸|背景|美化|补丁|清理|状态栏/i;
 
 function sanitizeBrandText(text = "") {
   return String(text || "")
@@ -317,8 +325,9 @@ export class CatalogRegistry {
     favorites = [],
   } = {}) {
     const favSet = new Set(favorites);
-    const q = query.trim().toLowerCase();
-    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const intent = expandSearchIntent(query);
+    const hasQuery = Boolean(intent.raw);
+    const scoreMap = new Map();
 
     const matched = this._items.filter((it) => {
       if (kindFilter === "plugin" && it.kind === "skill") return false;
@@ -338,13 +347,10 @@ export class CatalogRegistry {
         return false;
       }
 
-      if (tokens.length > 0) {
-        const hay = `${it.displayName} ${it.slug} ${it.repoId} ${it.subpath || ""} ${
-          it.description
-        } ${it.descriptionEn || ""} ${(it.tags || []).join(" ")}`.toLowerCase();
-        for (const tok of tokens) {
-          if (!hay.includes(tok)) return false;
-        }
+      if (hasQuery) {
+        const sc = scoreCatalogItemMatch(it, intent);
+        if (sc <= 0) return false;
+        scoreMap.set(it.uid, sc);
       }
       return true;
     });
@@ -359,14 +365,18 @@ export class CatalogRegistry {
       if (sort === "name") {
         return String(a.displayName || "").localeCompare(String(b.displayName || ""));
       }
+      const relA = hasQuery ? (scoreMap.get(a.uid) || 0) * 1.8 : 0;
+      const relB = hasQuery ? (scoreMap.get(b.uid) || 0) * 1.8 : 0;
       const scoreA =
-        (a.curated ? 60 : 0) +
-        (a.hasUi ? 25 : 0) +
-        Math.log10((a.stars || 0) + 1) * 22;
+        relA +
+        (a.curated ? 45 : 0) +
+        (a.hasUi ? 20 : 0) +
+        Math.log10((a.stars || 0) + 1) * 24;
       const scoreB =
-        (b.curated ? 60 : 0) +
-        (b.hasUi ? 25 : 0) +
-        Math.log10((b.stars || 0) + 1) * 22;
+        relB +
+        (b.curated ? 45 : 0) +
+        (b.hasUi ? 20 : 0) +
+        Math.log10((b.stars || 0) + 1) * 24;
       return scoreB - scoreA;
     });
 
@@ -605,5 +615,92 @@ export class CatalogRegistry {
       .catch(() => {});
 
     return this.getStats();
+  }
+
+  /**
+   * Dynamically ingests newly discovered GitHub repositories from live federated search
+   * into the local overlay cache so niche/older repos become permanently searchable in 0ms!
+   */
+  async ingestSearchItems(repoItems = []) {
+    if (!Array.isArray(repoItems) || repoItems.length === 0) return 0;
+
+    const existingByRepo = new Map();
+    for (const x of this._items) {
+      if (x.repoId && !x.subpath) existingByRepo.set(x.repoId.toLowerCase(), x);
+    }
+
+    const added = [];
+    const needTranslate = [];
+
+    for (const r of repoItems) {
+      const repoId = r.fullName;
+      if (!repoId) continue;
+      const lower = repoId.toLowerCase();
+      if (
+        lower.endsWith("/agy-github-marketplace") ||
+        /\bdsh[-_]|[-_]dsh\b/i.test(lower) ||
+        existingByRepo.has(lower)
+      ) {
+        continue;
+      }
+
+      const textCheck = `${repoId} ${r.description || ""} ${(r.topics || []).join(" ")}`;
+      if (!EXTENSION_SIGNAL_RE.test(textCheck)) continue;
+
+      const inferred = inferDiscoveredEntryMetadata(r);
+      const rawDesc = (r.description || "Antigravity 社区开源项目").slice(0, 260);
+      const entry = sanitizeEntryBranding({
+        uid: `${inferred.kind}:${repoId}`,
+        kind: inferred.kind,
+        repoId,
+        owner: r.owner || repoId.split("/")[0],
+        repo: r.repo || repoId.split("/")[1],
+        subpath: "",
+        slug: sanitizeSlug(r.repo || repoId.split("/")[1]),
+        displayName: r.displayName || r.repo,
+        description: rawDesc,
+        descriptionEn: rawDesc,
+        stars: r.stars || 0,
+        updatedAt: r.updatedAt || "",
+        category: inferred.category,
+        riskTier: inferred.riskTier,
+        hasUi: inferred.hasUi,
+        components: inferred.components,
+        tags: (r.topics || []).slice(0, 5),
+        curated: false,
+      });
+
+      added.push(entry);
+      if (!hasChinese(entry.description)) {
+        needTranslate.push(entry);
+      }
+    }
+
+    if (added.length === 0) return 0;
+
+    if (this.translator && needTranslate.length > 0) {
+      await this.translator.translateItems(needTranslate, { maxOnline: 20, concurrency: 6 });
+    }
+
+    const overlayByUid = new Map(this._overlayItems.map((x) => [x.uid.toLowerCase(), x]));
+    for (const item of added) {
+      overlayByUid.set(item.uid.toLowerCase(), item);
+    }
+    this._overlayItems = [...overlayByUid.values()];
+    this._mergeItems(this._seedItems, [...this._overlayItems, ...this._userCustomItems]);
+
+    await fs
+      .writeFile(
+        this._liveCachePath,
+        JSON.stringify({
+          syncedAt: this._lastSyncedAt || new Date().toISOString(),
+          autoSyncIntervalHours: 24,
+          items: this._overlayItems,
+        }),
+        "utf8"
+      )
+      .catch(() => {});
+
+    return added.length;
   }
 }

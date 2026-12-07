@@ -86,7 +86,7 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
     "Every card on Page 1 must have a Chinese description"
   );
 
-  // Verify newly discovered community kit is directly searchable in built-in catalog
+  // Verify newly discovered community kit & boot animation repos are searchable via smart bilingual query
   const kitRes = await client.callTool({
     name: "mp_query_catalog",
     arguments: { query: "antigravity-community-kit", page: 1, pageSize: 10 },
@@ -95,6 +95,16 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
   assert.ok(
     kitRes.structuredContent.items.some((x) => x.repoId === "yuhaojie217/antigravity-community-kit"),
     "Catalog must include yuhaojie217/antigravity-community-kit"
+  );
+
+  const bootAnimRes = await client.callTool({
+    name: "mp_query_catalog",
+    arguments: { query: "开机动画", page: 1, pageSize: 15 },
+  });
+  assert.ok(!bootAnimRes.isError);
+  assert.ok(
+    bootAnimRes.structuredContent.totalMatched >= 3,
+    `Searching "开机动画" must match boot/splash animation repos, got ${bootAnimRes.structuredContent.totalMatched}`
   );
 
   // Verify local scanner detects activation guide & external scripts on installed plugins

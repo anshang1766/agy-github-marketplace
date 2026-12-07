@@ -137,7 +137,7 @@ export function createMarketplaceService({
     page = 1,
     pageSize = 36,
   } = {}) {
-    const res = catalog.query({
+    let res = catalog.query({
       query,
       kindFilter,
       category,
@@ -146,6 +146,41 @@ export function createMarketplaceService({
       pageSize,
       favorites: store.getFavorites(),
     });
+
+    // Federated Live GitHub Fallback: when searching on Page 1 and local catalog has < 8 matches,
+    // automatically query GitHub with bilingual synonym expansion & ingest new repos into catalog!
+    const trimmed = query.trim();
+    if (
+      trimmed.length >= 2 &&
+      Number(page) === 1 &&
+      kindFilter !== "favorites" &&
+      res.totalMatched < 8
+    ) {
+      try {
+        const liveRes = await github.searchRepositoriesExpanded({
+          query: trimmed,
+          preset: kindFilter === "skill" ? "skills" : "ecosystem",
+          sort: "stars",
+          page: 1,
+          perPage: 20,
+        });
+        const ingested = await catalog.ingestSearchItems(liveRes.items || []);
+        if (ingested > 0) {
+          res = catalog.query({
+            query,
+            kindFilter,
+            category,
+            sort,
+            page,
+            pageSize,
+            favorites: store.getFavorites(),
+          });
+        }
+      } catch {
+        // Keep local results if offline
+      }
+    }
+
     // Ensure any uncached English descriptions on current page are translated seamlessly
     await translator.translateItems(res.items, { maxOnline: 12, concurrency: 5 });
     return res;
@@ -206,7 +241,7 @@ export function createMarketplaceService({
       }
     }
 
-    const searchRes = await github.searchRepositories({
+    const searchRes = await github.searchRepositoriesExpanded({
       query: exactMatchItem ? exactMatchItem.repo : trimmed,
       preset,
       sort,

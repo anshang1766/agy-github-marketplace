@@ -12,6 +12,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { expandSearchIntent } from "./search-expander.mjs";
 import { CURATED_CATALOG } from "./curated-catalog.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -401,22 +402,115 @@ export class GitHubClient {
       return q || "antigravity plugin";
     }
     if (preset === "antigravity") {
-      return q ? `${q} antigravity` : `antigravity (plugin OR skill OR sidecar OR mcp)`;
+      return q ? `${q} antigravity` : "topic:google-antigravity";
     }
     if (preset === "skills") {
-      return q
-        ? `${q} (skill OR skills OR SKILL.md OR agent-skills)`
-        : `(agent-skills OR claude-skills OR antigravity-skills OR codex-skills) stars:>5`;
+      return q ? `${q} SKILL.md` : "agent skills SKILL.md stars:>5";
     }
     if (preset === "plugins") {
-      return q
-        ? `${q} (claude-plugin OR antigravity-plugin OR mcp-server OR agent-plugin)`
-        : `(antigravity-plugin OR claude-plugin OR mcp-app) stars:>2`;
+      return q ? `${q} antigravity plugin` : "antigravity plugin stars:>2";
     }
     if (!q) {
-      return `(antigravity plugin) OR (agent skills SKILL.md) stars:>10`;
+      return "topic:google-antigravity stars:>5";
     }
-    return `${q} (skill OR skills OR plugin OR antigravity OR mcp)`;
+    return `${q} antigravity`;
+  }
+
+  /**
+   * Bilingual multi-angle search: expands Chinese/colloquial queries into parallel
+   * Chinese + English synonym queries so English-named or README-tagged repos are never missed!
+   */
+  async searchRepositoriesExpanded({
+    query = "",
+    preset = "ecosystem",
+    sort = "stars",
+    page = 1,
+    perPage = 24,
+    forceRefresh = false,
+  } = {}) {
+    const trimmed = query.trim();
+    if (!trimmed || Number(page) > 1) {
+      return this.searchRepositories({ query: trimmed, preset, sort, page, perPage, forceRefresh });
+    }
+
+    const intent = expandSearchIntent(trimmed);
+    const subQueries = [];
+
+    if (preset === "raw") {
+      subQueries.push(trimmed);
+      for (const gq of intent.githubQueries.slice(0, 2)) {
+        if (!subQueries.includes(gq)) subQueries.push(gq);
+      }
+    } else if (preset === "skills") {
+      subQueries.push(`${trimmed} SKILL.md`);
+      for (const mc of intent.conceptGroups.slice(0, 2)) {
+        const kw = mc.ghKeywords?.[0];
+        if (kw) {
+          const sq = `${kw} SKILL.md`;
+          if (!subQueries.includes(sq)) subQueries.push(sq);
+        }
+      }
+    } else {
+      for (const gq of intent.githubQueries) {
+        if (!subQueries.includes(gq)) subQueries.push(gq);
+      }
+      if (subQueries.length === 0) {
+        subQueries.push(this.buildSearchQuery(trimmed, preset));
+      }
+    }
+
+    const batches = await Promise.all(
+      subQueries.slice(0, 4).map((sq, idx) =>
+        this.searchRepositories({
+          query: sq,
+          preset: "raw",
+          sort,
+          page: 1,
+          perPage: idx === 0 ? perPage : 16,
+          forceRefresh,
+        }).catch(() => ({ totalCount: 0, items: [] }))
+      )
+    );
+
+    const seen = new Set();
+    const merged = [];
+    let maxTotal = 0;
+
+    for (const b of batches) {
+      maxTotal = Math.max(maxTotal, Number(b.totalCount) || 0);
+      for (const it of b.items || []) {
+        const key = (it.fullName || "").toLowerCase();
+        if (!key || seen.has(key)) continue;
+        // Filter out Java Spring Boot false-positives when "boot" came from boot-animation expansion
+        const hay = `${it.fullName} ${it.description || ""} ${(it.topics || []).join(" ")}`.toLowerCase();
+        if (/\bspring\s*boot\b/i.test(hay) && !/antigravity|splash|animation|开机|动画/i.test(hay)) {
+          continue;
+        }
+        seen.add(key);
+        merged.push(it);
+      }
+    }
+
+    merged.sort((a, b) => {
+      if (sort === "updated") {
+        return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+      }
+      const hayA = `${a.fullName} ${a.description || ""} ${(a.topics || []).join(" ")}`;
+      const hayB = `${b.fullName} ${b.description || ""} ${(b.topics || []).join(" ")}`;
+      const agyA = /antigravity|\bagy\b|反重力/i.test(hayA) ? 45 : 0;
+      const agyB = /antigravity|\bagy\b|反重力/i.test(hayB) ? 45 : 0;
+      const scoreA = agyA + Math.log10((a.stars || 0) + 1) * 28;
+      const scoreB = agyB + Math.log10((b.stars || 0) + 1) * 28;
+      return scoreB - scoreA;
+    });
+
+    return {
+      query: subQueries.join(" | "),
+      totalCount: Math.max(maxTotal, merged.length),
+      page: 1,
+      items: merged.slice(0, Math.max(Number(perPage) || 24, 24)),
+      rateLimit: this.store.getRateLimit(),
+    };
   }
 
   async searchRepositories({
