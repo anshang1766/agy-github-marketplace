@@ -729,3 +729,157 @@ html, body {
   background: var(--bg-elevated);
   border: 1px solid var(--border-col);
 }
+
+/* Antigravity Starlight Orbital Boot Loader & Shimmer Skeletons */
+@keyframes agyOrbitCw {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes agyOrbitCcw {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes agyCorePulse {
+  0%, 100% { transform: scale(0.94); opacity: 0.88; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes agyBarSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+
+@keyframes agySkeletonShimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+
+.boot-loader-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 44px 20px 28px;
+  text-align: center;
+}
+
+.orbital-spinner {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.orbital-ring-outer {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  border-top-color: #818cf8;
+  border-right-color: #ec4899;
+  animation: agyOrbitCw 1.15s linear infinite;
+  box-shadow: 0 0 22px rgba(129, 140, 248, 0.28);
+}
+
+.orbital-ring-inner {
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  border: 2.5px solid transparent;
+  border-bottom-color: #38bdf8;
+  border-left-color: #34d399;
+  animation: agyOrbitCcw 0.85s linear infinite;
+}
+
+.orbital-core {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #6366f1, #ec4899);
+  color: #ffffff;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 20px rgba(236, 72, 153, 0.45);
+  animation: agyCorePulse 1.6s ease-in-out infinite;
+}
+
+.boot-loader-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+
+.boot-loader-sub {
+  font-size: 12.5px;
+  color: var(--text-sub);
+  margin-bottom: 14px;
+}
+
+.boot-progress-track {
+  width: 240px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  border: 1px solid var(--border-col);
+}
+
+.boot-progress-bar {
+  width: 45%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #ec4899, #38bdf8);
+  animation: agyBarSlide 1.2s ease-in-out infinite;
+}
+
+.skeleton-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-col);
+  border-radius: var(--radius);
+  padding: 16px;
+  min-height: 148px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.sk-line {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-elevated) 25%, rgba(129, 140, 248, 0.14) 50%, var(--bg-elevated) 75%);
+  background-size: 800px 100%;
+  animation: agySkeletonShimmer 1.5s linear infinite;
+}
+
+.inline-loading-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  background: rgba(99, 102, 241, 0.1);
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.mini-spin {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(129, 140, 248, 0.3);
+  border-top-color: #818cf8;
+  border-right-color: #ec4899;
+  animation: agyOrbitCw 0.75s linear infinite;
+}

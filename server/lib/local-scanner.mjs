@@ -151,7 +151,7 @@ async function detectExternalSetupScripts(dirPath) {
       if (/uninstall|卸载/i.test(n)) continue;
       if (
         /\.(?:bat|cmd|ps1)$/i.test(n) ||
-        /^(?:setup|install|patch)\.(?:cjs|mjs|js|py|sh)$/i.test(n)
+        /^(?:manage|setup|install|patch|apply|deploy)[\w.-]*\.(?:cjs|mjs|js|py|sh)$/i.test(n)
       ) {
         scripts.push(n);
       }

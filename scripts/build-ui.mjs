@@ -40,7 +40,18 @@ const html = `<!DOCTYPE html>
   <style>${cssCode}</style>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app">
+    <div class="boot-loader-wrap" style="min-height:82vh">
+      <div class="orbital-spinner">
+        <div class="orbital-ring-outer"></div>
+        <div class="orbital-ring-inner"></div>
+        <div class="orbital-core">⚡</div>
+      </div>
+      <div class="boot-loader-title">正在唤醒反重力 GitHub 插件市场...</div>
+      <div class="boot-loader-sub">正在载入 1,260+ 全中文扩展索引与本地状态</div>
+      <div class="boot-progress-track"><div class="boot-progress-bar"></div></div>
+    </div>
+  </div>
   <div id="modal-root"></div>
   <div id="toast-root" class="toast-container"></div>
   <script>${jsCode}</script>

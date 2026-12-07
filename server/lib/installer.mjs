@@ -661,31 +661,7 @@ export async function installFromGitHub({
     // (like Antigravity-Background or desktop HUD installers), stage an unlocked copy outside
     // `~/.gemini/config/plugins/` so running its `.cmd`/`.bat` never locks `destDir` on Windows!
     if (resolvedKind === "plugin") {
-      try {
-        const rootEntries = await fs.readdir(destDir, { withFileTypes: true });
-        const hasExtInstaller = rootEntries.some(
-          (e) =>
-            e.isFile() &&
-            !(/uninstall|卸载/i.test(e.name)) &&
-            (/\.(?:bat|cmd|ps1)$/i.test(e.name) || /^(?:manage|setup|install|patch)\.(?:cjs|mjs|js)$/i.test(e.name))
-        );
-        if (hasExtInstaller) {
-          const extInstallerDir = path.join(
-            os.homedir(),
-            ".gemini",
-            "antigravity",
-            "plugin_data",
-            "agy-github-marketplace",
-            "external-installers",
-            finalSlug
-          );
-          await removeDirSafe(extInstallerDir).catch(() => {});
-          await fs.mkdir(extInstallerDir, { recursive: true });
-          await fs.cp(destDir, extInstallerDir, { recursive: true, force: true });
-        }
-      } catch {
-        // best effort
-      }
+      await stageExternalInstallerCopy(destDir, finalSlug);
     }
 
     return {
@@ -844,6 +820,65 @@ export async function openLocalExtensionFolder({ itemPath, workspaceRoot = "" })
     path: resolved,
     message: `已在资源管理器中打开目录: ${resolved}`,
   };
+}
+
+async function stageExternalInstallerCopy(destDir, finalSlug) {
+  try {
+    const rootEntries = await fs.readdir(destDir, { withFileTypes: true });
+    const scriptFiles = rootEntries
+      .filter(
+        (e) =>
+          e.isFile() &&
+          !(/uninstall|卸载/i.test(e.name)) &&
+          (/\.(?:bat|cmd|ps1)$/i.test(e.name) ||
+            /^(?:manage|setup|install|patch|apply|deploy)[\w.-]*\.(?:cjs|mjs|js|py)$/i.test(e.name))
+      )
+      .map((e) => e.name);
+
+    if (scriptFiles.length === 0) return;
+
+    const extInstallerDir = path.join(
+      os.homedir(),
+      ".gemini",
+      "antigravity",
+      "plugin_data",
+      "agy-github-marketplace",
+      "external-installers",
+      finalSlug
+    );
+    await removeDirSafe(extInstallerDir).catch(() => {});
+    await fs.mkdir(extInstallerDir, { recursive: true });
+    await fs.cp(destDir, extInstallerDir, { recursive: true, force: true });
+
+    // If the author only provided a Node `.cjs`/`.mjs`/`.js` installer without a Windows `.bat`/`.cmd` launcher,
+    // auto-generate a double-clickable Chinese `.bat` wrapper so Windows users don't need a terminal!
+    const hasWinBat = scriptFiles.some((n) => /\.(?:bat|cmd)$/i.test(n));
+    const nodeInstaller = scriptFiles.find((n) =>
+      /^(?:install|setup|manage|patch|apply)[\w.-]*\.(?:cjs|mjs|js)$/i.test(n)
+    );
+    if (!hasWinBat && nodeInstaller) {
+      const batContent = [
+        "@echo off",
+        "chcp 65001 >nul",
+        'cd /d "%~dp0"',
+        "echo ========================================================",
+        `echo   🚀 正在执行扩展安装脚本: ${nodeInstaller}`,
+        "echo   提示：若提示文件占用，请先按 Ctrl+Q 完全退出 Antigravity 后再双击运行！",
+        "echo ========================================================",
+        "echo.",
+        `node "${nodeInstaller}"`,
+        "echo.",
+        "pause",
+      ].join("\r\n");
+      for (const targetRoot of [extInstallerDir, destDir]) {
+        await fs
+          .writeFile(path.join(targetRoot, "双击运行安装向导.bat"), batContent, "utf8")
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // best effort
+  }
 }
 
 const LOCAL_HIGH_RISK_PATTERNS = [

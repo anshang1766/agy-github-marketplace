@@ -1,7 +1,7 @@
 {
   "name": "agy-github-marketplace",
   "displayName": "GitHub 插件与技能市场",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "反重力开源插件与 Skill 技能市场：内置千级插件与技能索引，支持云端注册表同步、GitHub 全网实时搜索、多生态仓库解析及一键安装管理。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

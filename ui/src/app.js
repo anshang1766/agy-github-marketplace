@@ -505,6 +505,18 @@ async function refreshBootstrap() {
 async function fetchCatalogPage(page = 1) {
   state.catalogLoading = true;
   state.catalogPage = page;
+  // Show subtle inline loading banner if query takes >120ms (e.g. live GitHub federation) without touching <input>
+  const loadingHintTimer = setTimeout(() => {
+    if (state.catalogLoading) {
+      const rz = document.getElementById("catalog-results-zone");
+      if (rz && !document.getElementById("cat-inline-loader")) {
+        rz.insertAdjacentHTML(
+          "afterbegin",
+          `<div id="cat-inline-loader" class="inline-loading-banner"><span class="mini-spin"></span><span>正在联动检索本地中文库与 GitHub 全网仓库...</span></div>`
+        );
+      }
+    }
+  }, 120);
   try {
     const res = await bridge.callTool("mp_query_catalog", {
       query: state.catalogQuery,
@@ -518,6 +530,7 @@ async function fetchCatalogPage(page = 1) {
   } catch (err) {
     showToast(err.message, "error");
   } finally {
+    clearTimeout(loadingHintTimer);
     state.catalogLoading = false;
     smartRefreshView();
   }
@@ -1743,12 +1756,47 @@ function renderModal() {
 // ---------------------------------------------------------------------------
 // Full Shell Render (Only called on initial boot or tab switch)
 // ---------------------------------------------------------------------------
+function renderBootSkeletonHtml() {
+  const skCards = Array.from({ length: 6 })
+    .map(
+      () => `
+      <div class="skeleton-card">
+        <div>
+          <div class="sk-line" style="width:58%;height:15px;margin-bottom:10px"></div>
+          <div class="sk-line" style="width:94%;margin-bottom:7px"></div>
+          <div class="sk-line" style="width:76%"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px">
+          <div class="sk-line" style="width:34%;height:20px"></div>
+          <div class="sk-line" style="width:26%;height:26px"></div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  return `
+    <div class="boot-loader-wrap">
+      <div class="orbital-spinner">
+        <div class="orbital-ring-outer"></div>
+        <div class="orbital-ring-inner"></div>
+        <div class="orbital-core">⚡</div>
+      </div>
+      <div class="boot-loader-title">正在唤醒反重力 GitHub 插件市场...</div>
+      <div class="boot-loader-sub">正在载入 1,260+ 全中文扩展索引与本地安装状态</div>
+      <div class="boot-progress-track"><div class="boot-progress-bar"></div></div>
+    </div>
+    <div class="card-grid" style="opacity:0.65">${skCards}</div>
+  `;
+}
+
 function renderApp() {
   const root = document.getElementById("app");
   if (!root) return;
 
   let tabBody = "";
-  if (state.activeTab === "featured") tabBody = renderFeaturedTab();
+  if (!state.ready) {
+    tabBody = renderBootSkeletonHtml();
+  } else if (state.activeTab === "featured") tabBody = renderFeaturedTab();
   else if (state.activeTab === "search") tabBody = renderSearchTab();
   else if (state.activeTab === "inspect") tabBody = renderInspectTab();
   else if (state.activeTab === "upload") tabBody = renderUploadTab();
