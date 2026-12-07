@@ -22,8 +22,15 @@ import { DescriptionTranslator, hasChinese } from "./translator.mjs";
 const execFileAsync = promisify(execFile);
 const COMMUNITY_REPO = "anshang1766/agy-github-marketplace";
 
-async function openExternalUrlSafe(url) {
-  if (!url.startsWith(`https://github.com/${COMMUNITY_REPO}/issues/new?`)) {
+async function openBrowserUrl(url, { restrictToCommunityIssue = false } = {}) {
+  if (typeof url !== "string" || !/^https?:\/\/[^\s"'<>]+$/i.test(url.trim())) {
+    throw new Error("无效的外部链接地址。");
+  }
+  const cleanUrl = url.trim();
+  if (
+    restrictToCommunityIssue &&
+    !cleanUrl.startsWith(`https://github.com/${COMMUNITY_REPO}/issues/new?`)
+  ) {
     throw new Error("仅允许打开官方开源仓库的投稿页面链接。");
   }
   try {
@@ -31,17 +38,21 @@ async function openExternalUrlSafe(url) {
       await execFileAsync(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:AGY_OPEN_URL"],
-        { env: { ...process.env, AGY_OPEN_URL: url }, timeout: 8000 }
+        { env: { ...process.env, AGY_OPEN_URL: cleanUrl }, timeout: 8000 }
       );
     } else if (process.platform === "darwin") {
-      await execFileAsync("open", [url], { timeout: 6000 });
+      await execFileAsync("open", [cleanUrl], { timeout: 6000 });
     } else {
-      await execFileAsync("xdg-open", [url], { timeout: 6000 });
+      await execFileAsync("xdg-open", [cleanUrl], { timeout: 6000 });
     }
     return true;
   } catch {
     return false;
   }
+}
+
+async function openExternalUrlSafe(url) {
+  return openBrowserUrl(url, { restrictToCommunityIssue: true });
 }
 
 export function createMarketplaceService({
@@ -81,8 +92,19 @@ export function createMarketplaceService({
     return [];
   }
 
-  async function localizeInstalledItems(items = []) {
-    await translator.translateItems(items, { maxOnline: 10, concurrency: 4 });
+  async function localizeInstalledItems(items = [], { allowOnline = false } = {}) {
+    if (allowOnline) {
+      await translator.translateItems(items, { maxOnline: 10, concurrency: 4 });
+      return items;
+    }
+    // Instant cache-only translation on bootstrap critical path (0ms network block),
+    // then warm any uncached online translations asynchronously in background!
+    await translator.translateItems(items, { maxOnline: 0 });
+    const uncached = items.filter((it) => it?.description && !hasChinese(it.description));
+    if (uncached.length > 0) {
+      const clones = uncached.map((it) => ({ description: it.description }));
+      translator.translateItems(clones, { maxOnline: 10, concurrency: 4 }).catch(() => {});
+    }
     return items;
   }
 
@@ -704,6 +726,10 @@ export function createMarketplaceService({
         return readLocalReadme(args);
       case "mp_open_folder":
         return openFolder(args);
+      case "mp_open_external_url": {
+        const opened = await openBrowserUrl(args?.url || "");
+        return { ok: opened };
+      }
       case "mp_install":
         return install(args);
       case "mp_upload_local":

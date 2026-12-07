@@ -1,6 +1,6 @@
 {
   "name": "agy-github-marketplace",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "反重力开源插件与 Skill 技能市场：内置 1,260+ 全中文扩展索引，支持每日自动同步、中英同义全网检索、本地上传与全网投稿及面板内一键自升级。",
   "type": "module",
   "license": "MIT",

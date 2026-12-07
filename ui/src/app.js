@@ -1,9 +1,13 @@
+import { renderBootStageHtml } from "./boot-template.js";
 import { createMarketplaceBridge } from "./bridge.js";
 import { escapeHtml, renderMarkdown } from "./markdown.js";
 
+let currentBootPct = 10;
+
 const state = {
   ready: false,
-  activeTab: "featured", // featured | search | inspect | installed | settings
+  justRevealed: false,
+  activeTab: "featured", // featured | search | inspect | upload | installed | settings
   installScope: "global", // global | workspace
   hasWorkspace: false,
   workspaceRoot: "",
@@ -120,7 +124,7 @@ function applyCatalogPage(pageData) {
   }
 }
 
-function applyBootstrapPayload(data) {
+function applyBootstrapPayload(data, { markReady = true } = {}) {
   if (!data || typeof data !== "object") return;
   if (Array.isArray(data.categories)) state.categories = data.categories;
   if (data.catalogPage) applyCatalogPage(data.catalogPage);
@@ -146,14 +150,42 @@ function applyBootstrapPayload(data) {
     state.searchQuery = data.initialQuery;
     state.inspectInput = data.initialQuery;
   }
-  if (data.catalogPage) {
+  if (data.catalogPage && markReady) {
     state.ready = true;
+  }
+}
+
+function setBootSubtitle(text) {
+  const el = document.getElementById("boot-loader-sub");
+  if (el) el.textContent = text;
+}
+
+function setBootProgress(pct, subtitle = "", { allowReset = false } = {}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  if (allowReset || clamped > currentBootPct) {
+    currentBootPct = clamped;
+  }
+  const stage = document.getElementById("boot-stage");
+  if (stage) {
+    stage.style.setProperty("--boot-pct", `${currentBootPct}%`);
+  }
+  const badge = document.getElementById("boot-pct-badge");
+  if (badge) {
+    badge.textContent = `✦ ${currentBootPct}%`;
+  }
+  if (subtitle) {
+    setBootSubtitle(subtitle);
   }
 }
 
 const bridge = createMarketplaceBridge({
   onInitialData(structured) {
-    applyBootstrapPayload(structured);
+    const wasReady = state.ready;
+    applyBootstrapPayload(structured, { markReady: wasReady });
+    if (!state.ready) {
+      // Preserve the pre-rendered Starlight Orbital Boot Stage DOM so CSS animations never reset!
+      return;
+    }
     smartRefreshView();
   },
 });
@@ -1757,36 +1789,7 @@ function renderModal() {
 // Full Shell Render (Only called on initial boot or tab switch)
 // ---------------------------------------------------------------------------
 function renderBootSkeletonHtml() {
-  const skCards = Array.from({ length: 6 })
-    .map(
-      () => `
-      <div class="skeleton-card">
-        <div>
-          <div class="sk-line" style="width:58%;height:15px;margin-bottom:10px"></div>
-          <div class="sk-line" style="width:94%;margin-bottom:7px"></div>
-          <div class="sk-line" style="width:76%"></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px">
-          <div class="sk-line" style="width:34%;height:20px"></div>
-          <div class="sk-line" style="width:26%;height:26px"></div>
-        </div>
-      </div>`
-    )
-    .join("");
-
-  return `
-    <div class="boot-loader-wrap">
-      <div class="orbital-spinner">
-        <div class="orbital-ring-outer"></div>
-        <div class="orbital-ring-inner"></div>
-        <div class="orbital-core">⚡</div>
-      </div>
-      <div class="boot-loader-title">正在唤醒反重力 GitHub 插件市场...</div>
-      <div class="boot-loader-sub">正在载入 1,260+ 全中文扩展索引与本地安装状态</div>
-      <div class="boot-progress-track"><div class="boot-progress-bar"></div></div>
-    </div>
-    <div class="card-grid" style="opacity:0.65">${skCards}</div>
-  `;
+  return renderBootStageHtml({ initialPct: currentBootPct });
 }
 
 function renderApp() {
@@ -1802,6 +1805,9 @@ function renderApp() {
   else if (state.activeTab === "upload") tabBody = renderUploadTab();
   else if (state.activeTab === "installed") tabBody = renderInstalledTab();
   else if (state.activeTab === "settings") tabBody = renderSettingsTab();
+
+  const mainCls = state.justRevealed ? "main-content content-reveal" : "main-content";
+  state.justRevealed = false;
 
   root.innerHTML = `
     <div class="app-shell">
@@ -1871,7 +1877,7 @@ function renderApp() {
         </nav>
       </header>
 
-      <main class="main-content">${tabBody}</main>
+      <main class="${mainCls}">${tabBody}</main>
     </div>
   `;
 
@@ -2025,6 +2031,12 @@ function attachGlobalListeners() {
     if (tab) {
       state.activeTab = tab;
       state.confirmUninstallKey = "";
+      if (!state.ready) {
+        document.querySelectorAll(".nav-tab").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-tab") === tab);
+        });
+        return;
+      }
       renderApp();
       if (tab === "search" && !state.searchExecuted && !state.searchLoading) {
         runGitHubSearch(1);
@@ -2038,7 +2050,17 @@ function attachGlobalListeners() {
       return;
     }
 
+    if (target.id === "boot-retry-btn") {
+      setBootProgress(12, "星穹猫娘正在重新连接本地高速通道...", { allowReset: true });
+      await runBootSequence();
+      return;
+    }
+
     if (target.id === "header-refresh-btn" || target.id === "refresh-installed-btn") {
+      if (!state.ready) {
+        await runBootSequence();
+        return;
+      }
       await refreshBootstrap();
       showToast("已刷新本地与索引状态", "info");
       return;
@@ -2358,25 +2380,135 @@ function attachGlobalListeners() {
   });
 }
 
-async function boot() {
-  attachGlobalListeners();
-  renderApp();
+function isIframeVisibleNow() {
+  if (typeof window === "undefined") return true;
+  if (window.parent === window) return true;
+  return !document.hidden && window.innerWidth > 0 && window.innerHeight > 0;
+}
+
+function waitUntilIframeVisible() {
+  if (isIframeVisibleNow()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let ro = null;
+    const finish = () => {
+      if (settled) return;
+      if (!isIframeVisibleNow()) return;
+      settled = true;
+      window.removeEventListener("resize", finish);
+      window.removeEventListener("focus", finish);
+      document.removeEventListener("visibilitychange", finish);
+      document.removeEventListener("pointerenter", finish);
+      ro?.disconnect();
+      resolve();
+    };
+    window.addEventListener("resize", finish, { passive: true });
+    window.addEventListener("focus", finish);
+    document.addEventListener("visibilitychange", finish);
+    document.addEventListener("pointerenter", finish);
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(finish);
+      ro.observe(document.documentElement);
+    }
+  });
+}
+
+function animateHachimiSprintTo100(durationMs = 460, label = "") {
+  return new Promise((resolve) => {
+    const startPct = currentBootPct;
+    const startTs = Date.now();
+    if (label) setBootSubtitle(label);
+    const tick = setInterval(() => {
+      const t = Math.min(1, (Date.now() - startTs) / Math.max(120, durationMs));
+      // Smooth ease-out curve so the Gemini kitten sprints energetically to the golden star
+      const eased = 1 - Math.pow(1 - t, 2.2);
+      const nextPct = startPct + (100 - startPct) * eased;
+      setBootProgress(nextPct);
+      if (t >= 1) {
+        clearInterval(tick);
+        setBootProgress(100);
+        resolve();
+      }
+    }, 26);
+  });
+}
+
+let bootInFlight = false;
+
+async function runBootSequence() {
+  if (bootInFlight || state.ready) return;
+  bootInFlight = true;
+
+  const retryZone = document.getElementById("boot-retry-zone");
+  if (retryZone) retryZone.style.display = "none";
+
+  const startedHidden = !isIframeVisibleNow();
+  let cruiseTimer = null;
+
+  // Use pure setTimeout/setInterval (NEVER unguarded requestAnimationFrame, which freezes
+  // inside background pre-mounted Sidecar iframes in Chromium/Electron!)
+  await new Promise((r) => setTimeout(r, 16));
+
+  if (!startedHidden) {
+    cruiseTimer = setInterval(() => {
+      if (currentBootPct < 78) {
+        const step = currentBootPct < 45 ? 4 : currentBootPct < 65 ? 2.2 : 0.9;
+        setBootProgress(currentBootPct + step);
+      }
+    }, 36);
+  }
+
   try {
+    if (!startedHidden) {
+      setBootProgress(18, "星穹猫娘正在连接本地高速通道...");
+    }
     await bridge.connect();
+
+    if (!startedHidden) {
+      setBootProgress(36, "星穹猫娘正在搬运 1,260+ 全中文插件与技能...");
+    }
     const bootData = await bridge.callTool("mp_bootstrap", {
       initialTab: state.activeTab,
       initialQuery: state.catalogQuery,
     });
-    applyBootstrapPayload(bootData);
+    applyBootstrapPayload(bootData, { markReady: false });
+
+    if (cruiseTimer) {
+      clearInterval(cruiseTimer);
+      cruiseTimer = null;
+    }
+
+    // If Antigravity pre-mounted this Sidecar iframe hidden in the background at app launch,
+    // wait until the user actually clicks "GitHub 插件市场" so they see the cute cat-girl run!
+    if (startedHidden && !isIframeVisibleNow()) {
+      await waitUntilIframeVisible();
+    }
+
+    const totalCount = (state.catalogStats.total || 1263).toLocaleString();
+    await animateHachimiSprintTo100(
+      startedHidden ? 520 : 440,
+      `喵~ 已搬运 ${totalCount} 项中文扩展，星穹猫娘冲线中...`
+    );
+    await new Promise((r) => setTimeout(r, 85));
+
+    const bootStage = document.getElementById("boot-stage");
+    if (bootStage) {
+      bootStage.classList.add("boot-exiting");
+      await new Promise((r) => setTimeout(r, 145));
+    }
+
+    state.ready = true;
+    state.justRevealed = true;
     renderApp();
 
-    if (state.activeTab === "search" && state.searchQuery) {
-      await runGitHubSearch(1);
+    if (state.activeTab === "search") {
+      if (state.searchQuery || !state.searchExecuted) {
+        await runGitHubSearch(1);
+      }
     } else if (state.activeTab === "inspect" && state.inspectInput) {
       await openRepoInspector(state.inspectInput);
     }
 
-    // Non-blocking background check for newer marketplace version on GitHub
     bridge
       .callTool("mp_check_self_update", {})
       .then((info) => {
@@ -2387,8 +2519,29 @@ async function boot() {
       })
       .catch(() => {});
   } catch (err) {
-    showToast(`初始化连接异常: ${err.message}`, "error");
+    if (cruiseTimer) {
+      clearInterval(cruiseTimer);
+      cruiseTimer = null;
+    }
+    setBootSubtitle(`连接异常：${err?.message || "请点击下方按钮重试"}`);
+    if (retryZone) retryZone.style.display = "block";
+    showToast(`初始化连接异常: ${err?.message || err}`, "error");
+  } finally {
+    bootInFlight = false;
   }
+}
+
+function boot() {
+  attachGlobalListeners();
+  if (!document.getElementById("boot-stage")) {
+    renderApp();
+  }
+  window.addEventListener("focus", () => {
+    if (!state.ready && !bootInFlight) {
+      void runBootSequence();
+    }
+  });
+  void runBootSequence();
 }
 
 boot();

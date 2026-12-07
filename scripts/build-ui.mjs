@@ -2,13 +2,15 @@
 /**
  * Bundles `ui/src/app.js` + `@modelcontextprotocol/ext-apps` + `ui/src/styles.css`
  * into a single self-contained HTML file (`ui/dist/marketplace.html`) compliant with
- * Antigravity MCP App strict CSP (`default-src 'none'`, inline JS & CSS allowed).
+ * Antigravity MCP App strict CSP (`default-src 'none'`, inline JS & CSS allowed)
+ * and Antigravity Localhost Sidecar (`http://127.0.0.1:<port>/`).
  */
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { renderBootStageHtml } from "../ui/src/boot-template.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -32,24 +34,45 @@ const jsCode = result.outputFiles[0].text.replace(/<\/script>/gi, "<\\/script>")
 const cssCode = await fs.readFile(STYLES_CSS, "utf8");
 
 const html = `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" style="background:#0f1117;color:#eef2ff">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>反重力 GitHub 插件与技能市场</title>
   <style>${cssCode}</style>
 </head>
-<body>
+<body style="margin:0;background:#0f1117;color:#eef2ff">
   <div id="app">
-    <div class="boot-loader-wrap" style="min-height:82vh">
-      <div class="orbital-spinner">
-        <div class="orbital-ring-outer"></div>
-        <div class="orbital-ring-inner"></div>
-        <div class="orbital-core">⚡</div>
-      </div>
-      <div class="boot-loader-title">正在唤醒反重力 GitHub 插件市场...</div>
-      <div class="boot-loader-sub">正在载入 1,260+ 全中文扩展索引与本地状态</div>
-      <div class="boot-progress-track"><div class="boot-progress-bar"></div></div>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="brand">
+            <div class="brand-logo">⚡</div>
+            <div>
+              <span class="brand-title">反重力 GitHub 插件市场</span>
+              <span class="brand-badge">全中文简介 · 千级扩展一键直装</span>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <select id="header-scope-select" class="scope-select" title="选择一键安装的目标范围">
+              <option value="global" selected>安装到: 全局 (~/.gemini/config)</option>
+            </select>
+            <button class="pill-stat" id="header-quota-pill" title="点击打开设置">免配额就绪</button>
+            <button class="btn btn-sm" id="header-refresh-btn" title="刷新状态">↻</button>
+          </div>
+        </div>
+        <nav class="nav-tabs">
+          <button class="nav-tab active" data-tab="featured">🔥 扩展广场 <span id="tab-count-featured" class="tab-count">1263</span></button>
+          <button class="nav-tab" data-tab="search">🔍 GitHub 全网搜索</button>
+          <button class="nav-tab" data-tab="inspect">📦 仓库解析直装</button>
+          <button class="nav-tab" data-tab="upload">📤 上传与投稿</button>
+          <button class="nav-tab" data-tab="installed">🧩 已安装管理 <span id="tab-count-installed" class="tab-count">...</span></button>
+          <button class="nav-tab" data-tab="settings">⚙️ 设置与加速</button>
+        </nav>
+      </header>
+      <main class="main-content">
+        ${renderBootStageHtml({ initialPct: 10 })}
+      </main>
     </div>
   </div>
   <div id="modal-root"></div>

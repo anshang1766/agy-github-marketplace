@@ -30,6 +30,16 @@ await execFileAsync(process.execPath, [path.join(ROOT, "scripts", "build-ui.mjs"
 console.log(`[install:global] 2/4 Staging plugin files -> ${TARGET_DIR}`);
 await fs.mkdir(TARGET_DIR, { recursive: true });
 
+// Briefly unlink sidecar.json & plugin.json so Antigravity's file watcher cleanly restarts
+// the running sidecar process and picks up any updated `sidecar.json` entrypoints live!
+for (const markerRel of ["sidecars/marketplace/sidecar.json", "plugin.json"]) {
+  const markerPath = path.join(TARGET_DIR, markerRel);
+  if (existsSync(markerPath)) {
+    await fs.unlink(markerPath).catch(() => {});
+  }
+}
+await new Promise((r) => setTimeout(r, 400));
+
 const itemsToCopy = [
   "plugin.json",
   "mcp_config.json",

@@ -37,8 +37,8 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: var(--bg-main);
-  color: var(--text-main);
+  background: var(--bg-main) !important;
+  color: var(--text-main) !important;
   font-family: var(--font);
   font-size: 13.5px;
   line-height: 1.5;
@@ -756,58 +756,201 @@ html, body {
   100% { background-position: 400px 0; }
 }
 
+@keyframes agyContentReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.boot-stage {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  will-change: opacity, transform;
+}
+
+.boot-stage.boot-exiting {
+  opacity: 0;
+  transform: scale(0.988);
+  pointer-events: none;
+}
+
+.content-reveal {
+  animation: agyContentReveal 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 .boot-loader-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 44px 20px 28px;
+  padding: 28px 20px 26px;
   text-align: center;
 }
 
-.orbital-spinner {
-  position: relative;
-  width: 76px;
-  height: 76px;
-  margin-bottom: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* Chibi Gemini Starlight Cat-Girl (星穹紫发猫娘) Running Progress Bar */
+@keyframes hachimiGallop {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4.5px);
+  }
 }
 
-.orbital-ring-outer {
+@keyframes chibiStrideF0 {
+  0%, 49.9% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+@keyframes chibiStrideF1 {
+  0%, 49.9% {
+    opacity: 0;
+  }
+  50%, 100% {
+    opacity: 1;
+  }
+}
+
+@keyframes hachimiDustFloat {
+  0% {
+    opacity: 0.95;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-20px, -8px) scale(0.45);
+  }
+}
+
+@keyframes hachimiTrackSheen {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.hachimi-runway {
+  position: relative;
+  width: min(410px, 88vw);
+  padding-top: 112px;
+  margin-bottom: 18px;
+}
+
+.hachimi-cat-runner {
+  position: absolute;
+  bottom: 7px;
+  left: clamp(6%, var(--boot-pct, 10%), 95%);
+  transform: translateX(-56%);
+  transition: left 0.085s linear;
+  pointer-events: none;
+  z-index: 3;
+  will-change: left;
+}
+
+.chibi-sprite-box {
+  position: relative;
+  animation: hachimiGallop 0.28s ease-in-out infinite;
+  filter: drop-shadow(0 5px 14px rgba(129, 140, 248, 0.38));
+}
+
+.chibi-sprite-frame {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  border: 3px solid transparent;
-  border-top-color: #818cf8;
-  border-right-color: #ec4899;
-  animation: agyOrbitCw 1.15s linear infinite;
-  box-shadow: 0 0 22px rgba(129, 140, 248, 0.28);
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
 }
 
-.orbital-ring-inner {
+.chibi-sprite-frame.f0 {
+  animation: chibiStrideF0 0.3s steps(1, end) infinite;
+}
+
+.chibi-sprite-frame.f1 {
+  animation: chibiStrideF1 0.3s steps(1, end) infinite;
+}
+
+.hachimi-pct-bubble {
   position: absolute;
-  inset: 11px;
-  border-radius: 50%;
-  border: 2.5px solid transparent;
-  border-bottom-color: #38bdf8;
-  border-left-color: #34d399;
-  animation: agyOrbitCcw 0.85s linear infinite;
+  top: -19px;
+  left: 55%;
+  transform: translateX(-50%);
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  color: #ffffff;
+  background: linear-gradient(135deg, #6366f1, #ec4899);
+  box-shadow: 0 3px 10px rgba(236, 72, 153, 0.42);
 }
 
-.orbital-core {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #6366f1, #ec4899);
-  color: #ffffff;
-  font-size: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 0 20px rgba(236, 72, 153, 0.45);
-  animation: agyCorePulse 1.6s ease-in-out infinite;
+.hachimi-dust {
+  position: absolute;
+  color: #818cf8;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.hachimi-dust.d1 {
+  left: -4px;
+  bottom: 12px;
+  color: #ec4899;
+  animation: hachimiDustFloat 0.46s ease-out infinite;
+}
+
+.hachimi-dust.d2 {
+  left: -13px;
+  bottom: 26px;
+  color: #38bdf8;
+  font-size: 10.5px;
+  animation: hachimiDustFloat 0.46s ease-out 0.22s infinite;
+}
+
+.hachimi-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-col);
+  overflow: hidden;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.hachimi-fill {
+  position: relative;
+  width: var(--boot-pct, 10%);
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #818cf8 45%, #ec4899 82%, #fbbf24 100%);
+  background-size: 200% 100%;
+  animation: hachimiTrackSheen 2.2s linear infinite;
+  transition: width 0.09s linear;
+  box-shadow: 0 0 14px rgba(236, 72, 153, 0.55);
+  will-change: width;
+}
+
+.hachimi-goal-star {
+  position: absolute;
+  right: -7px;
+  bottom: -4px;
+  font-size: 16px;
+  color: #fbbf24;
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.7);
+  animation: agyCorePulse 1.3s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .boot-loader-title {
@@ -820,24 +963,7 @@ html, body {
 .boot-loader-sub {
   font-size: 12.5px;
   color: var(--text-sub);
-  margin-bottom: 14px;
-}
-
-.boot-progress-track {
-  width: 240px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  overflow: hidden;
-  border: 1px solid var(--border-col);
-}
-
-.boot-progress-bar {
-  width: 45%;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #6366f1, #ec4899, #38bdf8);
-  animation: agyBarSlide 1.2s ease-in-out infinite;
+  margin-bottom: 6px;
 }
 
 .skeleton-card {

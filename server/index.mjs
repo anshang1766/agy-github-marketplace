@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 /**
  * Antigravity GitHub Plugin & Skill Marketplace — MCP Server & MCP App Host.
+ *
+ * Performance Architecture (Zero Pre-Mount Black Screen):
+ * - Avoids static top-level imports of heavy catalog/scanner modules so Node starts in <25ms.
+ * - Pre-caches `ui/dist/marketplace.html` in memory (with fast `mtimeMs` hot-reload check).
+ * - Connects `StdioServerTransport` immediately and returns from `open_marketplace` in <1ms
+ *   so Antigravity mounts the `ui://` iframe on Frame 0 and displays the Starlight Boot Loader
+ *   immediately while `./lib/service.mjs` warms up asynchronously in the background.
  */
 
 import fs from "node:fs/promises";
@@ -9,7 +16,11 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { createMarketplaceService } from "./lib/service.mjs";
+import {
+  BRIDGE_CONNECT_DOMAINS,
+  ensureLocalLoopbackBridge,
+  readActiveBridgeInfo,
+} from "./lib/local-bridge.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_RESOURCE_URI = "ui://agy-github-marketplace/app.html";
@@ -34,30 +45,97 @@ const cliOpts = parseCliArgs(process.argv.slice(2));
 
 const mcpServer = new McpServer({
   name: "github-marketplace",
-  version: "1.1.0",
+  version: "1.2.2",
 });
 
+// Pre-warm single-file UI bundle into RAM immediately (auto-refreshes if mtime changes after self-update)
+let cachedUiHtml = "";
+let cachedUiMtimeMs = 0;
+let activeBridgeInfo = null;
+
+function injectBridgeMeta(html, info) {
+  if (!info?.url || !info?.bridgeKey) return html;
+  const scriptTag = `<script>window.__AGY_LOCAL_BRIDGE__=${JSON.stringify(info)};</script>`;
+  return html.replace("<head>", `<head>\n  ${scriptTag}`);
+}
+
+async function getUiHtml() {
+  let baseHtml = cachedUiHtml;
+  try {
+    const st = await fs.stat(UI_HTML_PATH);
+    if (!baseHtml || st.mtimeMs !== cachedUiMtimeMs) {
+      baseHtml = await fs.readFile(UI_HTML_PATH, "utf8");
+      cachedUiHtml = baseHtml;
+      cachedUiMtimeMs = st.mtimeMs;
+    }
+  } catch {
+    if (!baseHtml) {
+      baseHtml = await fs.readFile(UI_HTML_PATH, "utf8");
+      cachedUiHtml = baseHtml;
+    }
+  }
+  const info = activeBridgeInfo || (await readActiveBridgeInfo(cliOpts.dataDir));
+  if (info) activeBridgeInfo = info;
+  return injectBridgeMeta(baseHtml, info);
+}
+
+const uiWarmupPromise = getUiHtml().catch(() => {});
+
+// Fast, timeout-guarded workspace roots discovery with short TTL cache
+let cachedRoots = null;
+let cachedRootsAt = 0;
+
 async function discoverWorkspaceRoots() {
+  const now = Date.now();
+  if (cachedRoots && now - cachedRootsAt < 15_000) {
+    return cachedRoots;
+  }
   try {
     const caps = mcpServer.server.getClientCapabilities?.();
-    if (!caps?.roots) return [];
-    const res = await mcpServer.server.listRoots();
+    if (!caps?.roots) {
+      cachedRoots = [];
+      cachedRootsAt = now;
+      return [];
+    }
+    const res = await Promise.race([
+      mcpServer.server.listRoots(),
+      new Promise((resolve) => setTimeout(() => resolve(null), 350)),
+    ]);
+    if (!res) return cachedRoots || [];
     const roots = [];
     for (const root of res?.roots || []) {
       if (root?.uri?.startsWith("file://")) {
         roots.push(fileURLToPath(root.uri));
       }
     }
-    return [...new Set(roots)];
+    cachedRoots = [...new Set(roots)];
+    cachedRootsAt = now;
+    return cachedRoots;
   } catch {
-    return [];
+    return cachedRoots || [];
   }
 }
 
-const service = createMarketplaceService({
-  dataDir: cliOpts.dataDir,
-  resolveWorkspaceRoots: discoverWorkspaceRoots,
-});
+// Lazy singleton service loader — dynamically imports heavy modules off the critical UI mount path
+let serviceReadyPromise = null;
+
+function getService() {
+  if (!serviceReadyPromise) {
+    serviceReadyPromise = (async () => {
+      const { createMarketplaceService } = await import("./lib/service.mjs");
+      const svc = createMarketplaceService({
+        dataDir: cliOpts.dataDir,
+        resolveWorkspaceRoots: discoverWorkspaceRoots,
+      });
+      await svc.init();
+      return svc;
+    })().catch((err) => {
+      serviceReadyPromise = null;
+      throw err;
+    });
+  }
+  return serviceReadyPromise;
+}
 
 function okResult(text, structuredContent = {}) {
   return {
@@ -92,12 +170,13 @@ mcpServer.registerResource(
             "https://avatars.githubusercontent.com",
             "https://img.shields.io",
           ],
+          connectDomains: BRIDGE_CONNECT_DOMAINS,
         },
       },
     },
   },
   async () => {
-    const html = await fs.readFile(UI_HTML_PATH, "utf8");
+    const html = await getUiHtml();
     return {
       contents: [
         {
@@ -118,10 +197,10 @@ mcpServer.registerTool(
   {
     title: "GitHub 插件市场",
     description:
-      "打开反重力 GitHub 插件与技能市场可视化面板（内置 1000+ 插件与技能索引，支持云端同步、GitHub 全网搜索、仓库解析与一键安装）。",
+      "打开反重力 GitHub 插件与技能市场可视化面板（内置 1,260+ 全中文插件与技能索引，支持云端同步、GitHub 全网搜索、仓库解析与一键安装）。",
     inputSchema: {
       initialTab: z
-        .enum(["featured", "search", "inspect", "installed", "settings"])
+        .enum(["featured", "search", "inspect", "upload", "installed", "settings"])
         .optional()
         .describe("初始打开的页签"),
       initialQuery: z
@@ -144,10 +223,18 @@ mcpServer.registerTool(
   },
   async ({ initialTab = "featured", initialQuery = "" } = {}) => {
     try {
-      const summaryData = await service.getSummary({ initialTab, initialQuery });
-      const st = summaryData.catalogStats;
-      const summary = `已打开 GitHub 插件与技能市场（当前索引共 ${st.total} 项可用扩展：${st.plugins} 个插件 + ${st.skills} 个独立技能，本地已安装 ${summaryData.installedCount} 项）。`;
-      return okResult(summary, summaryData);
+      // CRITICAL FOR ZERO BLACK-SCREEN:
+      // Antigravity waits for `open_marketplace` to return BEFORE mounting the `ui://` iframe!
+      // Kick off background warmup without awaiting and return in <1ms so the iframe mounts
+      // immediately and displays the Starlight Orbital Boot Animation from millisecond 0!
+      getService().catch(() => {});
+      const note = initialQuery
+        ? `已打开反重力 GitHub 插件与技能市场面板（初始检索：「${initialQuery}」）。`
+        : "已打开反重力 GitHub 插件与技能市场面板（内置 1,260+ 全中文插件与技能索引）。";
+      return okResult(note, {
+        initialTab,
+        initialQuery,
+      });
     } catch (err) {
       return errResult(err);
     }
@@ -177,6 +264,7 @@ mcpServer.registerTool(
   },
   async ({ query = "", preset = "catalog", sort = "stars" } = {}) => {
     try {
+      const service = await getService();
       if (preset === "catalog") {
         const catRes = await service.queryCatalog({
           query,
@@ -230,6 +318,7 @@ mcpServer.registerTool(
   },
   async ({ repoInput }) => {
     try {
+      const service = await getService();
       const res = await service.inspectRepo({ repoInput });
       const skillNames = res.skills.slice(0, 20).map((s) => `${s.name} (${s.subpath || "root"})`).join(", ");
       const subPluginNames = res.subPlugins.slice(0, 15).map((p) => `${p.name} (${p.subpath})`).join(", ");
@@ -274,6 +363,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.install(args);
       const extra = res.customizationLink ? `\n管理链接: [${res.slug}](${res.customizationLink})` : "";
       return okResult(`${res.message}\n安装路径: ${res.destDir}${extra}`, res);
@@ -292,6 +382,7 @@ mcpServer.registerTool(
   },
   async () => {
     try {
+      const service = await getService();
       const boot = await service.getBootstrap({});
       const lines = boot.installed.map(
         (it) =>
@@ -326,6 +417,7 @@ mcpServer.registerTool(
   },
   async (args = {}) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.getBootstrap(args));
     } catch (err) {
       return errResult(err);
@@ -350,6 +442,7 @@ mcpServer.registerTool(
   },
   async (args = {}) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.queryCatalog(args));
     } catch (err) {
       return errResult(err);
@@ -367,6 +460,7 @@ mcpServer.registerTool(
   },
   async () => {
     try {
+      const service = await getService();
       const res = await service.syncRegistry();
       return okResult(res.message, res);
     } catch (err) {
@@ -393,6 +487,7 @@ mcpServer.registerTool(
   },
   async (args = {}) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.searchGitHub(args));
     } catch (err) {
       return errResult(err);
@@ -414,6 +509,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.inspectRepo(args));
     } catch (err) {
       return errResult(err);
@@ -435,6 +531,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.previewSkillMarkdown(args));
     } catch (err) {
       return errResult(err);
@@ -454,6 +551,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.readLocalReadme(args));
     } catch (err) {
       return errResult(err);
@@ -474,6 +572,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.dispatchAppTool("mp_open_folder", args));
     } catch (err) {
       return errResult(err);
@@ -498,6 +597,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.install(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -522,6 +622,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.toggle(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -545,6 +646,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.uninstall(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -568,6 +670,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.updateInstalledItem(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -588,6 +691,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       return okResult("ok", await service.toggleFavorite(args));
     } catch (err) {
       return errResult(err);
@@ -610,6 +714,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.saveSettings(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -637,6 +742,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.uploadLocal(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -662,6 +768,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.prepareSubmission(args);
       return okResult("静态预审通过", res);
     } catch (err) {
@@ -689,6 +796,7 @@ mcpServer.registerTool(
   },
   async (args) => {
     try {
+      const service = await getService();
       const res = await service.submitToCommunity(args);
       return okResult(res.message, res);
     } catch (err) {
@@ -707,6 +815,7 @@ mcpServer.registerTool(
   },
   async () => {
     try {
+      const service = await getService();
       const res = await service.dispatchAppTool("mp_check_self_update", {});
       return okResult("ok", res);
     } catch (err) {
@@ -725,7 +834,10 @@ mcpServer.registerTool(
   },
   async () => {
     try {
+      const service = await getService();
       const res = await service.dispatchAppTool("mp_self_update", {});
+      // Force UI HTML cache refresh after self-update replaces ui/dist/marketplace.html
+      cachedUiMtimeMs = 0;
       return okResult(res.message, res);
     } catch (err) {
       return errResult(err);
@@ -734,9 +846,26 @@ mcpServer.registerTool(
 );
 
 async function main() {
-  await service.init();
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
+  await uiWarmupPromise;
+  // Warm up catalog & local loopback fallback bridge off the stdio critical path!
+  setImmediate(() => {
+    getService().catch((err) => {
+      console.error("[agy-github-marketplace] Background warmup error:", err);
+    });
+    ensureLocalLoopbackBridge({
+      getService,
+      dataDir: cliOpts.dataDir,
+      onSelfUpdate: () => {
+        cachedUiMtimeMs = 0;
+      },
+    })
+      .then((info) => {
+        if (info) activeBridgeInfo = info;
+      })
+      .catch(() => {});
+  });
 }
 
 main().catch((err) => {

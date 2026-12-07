@@ -61,8 +61,10 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
     args: [SERVER_ENTRY, "--data-dir", tempDataDir],
   });
 
+  const t0 = performance.now();
   const client = new Client({ name: "e2e-verifier", version: "1.1.0" }, {});
   await client.connect(transport);
+  const tConnected = performance.now();
 
   t.after(async () => {
     try {
@@ -74,7 +76,28 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
     await fs.rm(tempWorkspace, { recursive: true, force: true }).catch(() => {});
   });
 
+  // Verify instant non-blocking `open_marketplace` + UI resource read (Zero Pre-Mount Black Screen)
+  const openStart = performance.now();
+  const [openRes, uiRes] = await Promise.all([
+    client.callTool({ name: "open_marketplace", arguments: {} }),
+    client.readResource({ uri: "ui://agy-github-marketplace/app.html" }),
+  ]);
+  const openElapsedMs = performance.now() - openStart;
+  console.log(
+    `[timing] cold stdio connect: ${(tConnected - t0).toFixed(1)}ms | open_marketplace + ui read: ${openElapsedMs.toFixed(1)}ms`
+  );
+  assert.ok(!openRes.isError, "open_marketplace must succeed immediately");
+  assert.ok(
+    openElapsedMs < 150,
+    `open_marketplace + UI resource read must finish in <150ms for instant boot loader mount, took ${openElapsedMs.toFixed(1)}ms`
+  );
+  const uiHtml = uiRes?.contents?.[0]?.text || "";
+  assert.ok(uiHtml.includes('id="boot-stage"'), "Pre-rendered boot-stage must be present on Frame 0");
+  assert.ok(uiHtml.includes("hachimi-cat-runner"), "Pre-rendered Gemini Hachimi Kitten runner must be present on Frame 0");
+
+  const bootStart = performance.now();
   const bootCall = await client.callTool({ name: "mp_bootstrap", arguments: {} });
+  console.log(`[timing] background mp_bootstrap ready: ${(performance.now() - bootStart).toFixed(1)}ms`);
   assert.ok(!bootCall.isError);
   assert.equal(
     bootCall.structuredContent.catalogPage.stats.autoSyncIntervalHours,
