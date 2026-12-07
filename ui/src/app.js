@@ -74,6 +74,8 @@ const state = {
   rateLimit: { limit: null, remaining: null, authenticated: false },
 
   // Transient UI state
+  selfUpdateInfo: null, // { hasUpdate, localVersion, remoteVersion }
+  selfUpdating: false,
   busyActions: new Set(),
   modal: null,
   toasts: [],
@@ -1366,6 +1368,15 @@ function renderInstalledTab() {
                         data-local-doc="${escapeHtml(it.path)}"
                         data-doc-title="${escapeHtml(it.displayName)}">📄 文档</button>
                       ${
+                        it.isSelf
+                          ? `<button class="btn btn-sm btn-primary"
+                              id="btn-self-update-card"
+                              ${state.selfUpdating ? "disabled" : ""}>${
+                              state.selfUpdating ? "⏳ 升级中..." : "🚀 在线升级市场"
+                            }</button>`
+                          : ""
+                      }
+                      ${
                         it.source?.repoId && !it.isSelf
                           ? `<button class="btn btn-sm"
                               data-update-item="${escapeHtml(it.dirName)}"
@@ -1756,6 +1767,21 @@ function renderApp() {
             </div>
           </div>
           <div class="topbar-actions">
+            ${
+              state.selfUpdateInfo?.hasUpdate
+                ? `<button class="btn btn-sm btn-primary" id="header-self-update-btn" ${
+                    state.selfUpdating ? "disabled" : ""
+                  } title="从 GitHub 在线热升级插件市场至最新版">
+                    ${
+                      state.selfUpdating
+                        ? "⏳ 正在升级市场..."
+                        : `🚀 发现新版本 (v${escapeHtml(
+                            state.selfUpdateInfo.remoteVersion || "最新"
+                          )}) · 一键升级`
+                    }
+                  </button>`
+                : ""
+            }
             <select id="header-scope-select" class="scope-select" title="选择一键安装的目标范围">
               <option value="global" ${state.installScope === "global" ? "selected" : ""}>
                 安装到: 全局 (~/.gemini/config)
@@ -1967,6 +1993,25 @@ function attachGlobalListeners() {
     if (target.id === "header-refresh-btn" || target.id === "refresh-installed-btn") {
       await refreshBootstrap();
       showToast("已刷新本地与索引状态", "info");
+      return;
+    }
+
+    if (target.id === "header-self-update-btn" || target.id === "btn-self-update-card") {
+      if (state.selfUpdating) return;
+      state.selfUpdating = true;
+      renderApp();
+      try {
+        const res = await bridge.callTool("mp_self_update", {});
+        if (res.catalogPage) applyCatalogPage(res.catalogPage);
+        if (res.stats) state.catalogStats = { ...state.catalogStats, ...res.stats };
+        state.selfUpdateInfo = { hasUpdate: false, localVersion: res.version, remoteVersion: res.version };
+        showToast(res.message || "市场在线升级成功！", "success");
+      } catch (err) {
+        showToast(`升级失败: ${err.message}`, "error");
+      } finally {
+        state.selfUpdating = false;
+        renderApp();
+      }
       return;
     }
 
@@ -2282,6 +2327,17 @@ async function boot() {
     } else if (state.activeTab === "inspect" && state.inspectInput) {
       await openRepoInspector(state.inspectInput);
     }
+
+    // Non-blocking background check for newer marketplace version on GitHub
+    bridge
+      .callTool("mp_check_self_update", {})
+      .then((info) => {
+        if (info && info.hasUpdate) {
+          state.selfUpdateInfo = info;
+          renderApp();
+        }
+      })
+      .catch(() => {});
   } catch (err) {
     showToast(`初始化连接异常: ${err.message}`, "error");
   }

@@ -1297,3 +1297,176 @@ export async function installFromLocalUpload({
     await removeDirSafe(tempBase);
   }
 }
+
+const MARKETPLACE_SELF_REPO = { owner: "anshang1766", repo: "agy-github-marketplace" };
+
+function compareSemver(a = "0.0.0", b = "0.0.0") {
+  const pa = String(a).replace(/^v/i, "").split(".").map((n) => Number(n) || 0);
+  const pb = String(b).replace(/^v/i, "").split(".").map((n) => Number(n) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+/**
+ * Checks if a newer version or commit of `anshang1766/agy-github-marketplace` is available on GitHub.
+ */
+export async function checkMarketplaceSelfUpdate({ github }) {
+  const selfDir = path.join(os.homedir(), ".gemini", "config", "plugins", SELF_PLUGIN_NAME);
+  let localVersion = "1.0.0";
+  let localSha = "";
+
+  try {
+    const pkg = JSON.parse(await fs.readFile(path.join(selfDir, "package.json"), "utf8"));
+    if (pkg.version) localVersion = pkg.version;
+  } catch {
+    // ignore
+  }
+  try {
+    const srcMeta = JSON.parse(await fs.readFile(path.join(selfDir, SOURCE_META_FILE), "utf8"));
+    if (srcMeta.commitSha) localSha = srcMeta.commitSha;
+  } catch {
+    // ignore
+  }
+
+  try {
+    const [remotePkgTxt, treeResp] = await Promise.all([
+      github.getFileText(MARKETPLACE_SELF_REPO.owner, MARKETPLACE_SELF_REPO.repo, "package.json", "main"),
+      github.getRepoTree(MARKETPLACE_SELF_REPO.owner, MARKETPLACE_SELF_REPO.repo, "main", {
+        forceRefresh: true,
+      }),
+    ]);
+    const remotePkg = JSON.parse(remotePkgTxt);
+    const remoteVersion = remotePkg.version || localVersion;
+    const remoteSha = treeResp.sha || "";
+
+    const newerSemver = compareSemver(remoteVersion, localVersion) > 0;
+    const newerCommit = Boolean(
+      localSha && remoteSha && remoteSha !== "main" && localSha !== remoteSha
+    );
+
+    return {
+      ok: true,
+      localVersion,
+      remoteVersion,
+      localSha: localSha.slice(0, 7),
+      remoteSha: remoteSha.slice(0, 7),
+      hasUpdate: newerSemver || newerCommit,
+    };
+  } catch {
+    return {
+      ok: false,
+      localVersion,
+      remoteVersion: localVersion,
+      hasUpdate: false,
+    };
+  }
+}
+
+/**
+ * Performs safe in-place hot self-update of `agy-github-marketplace` from GitHub (`main`),
+ * preserving `node_modules` so active Windows Sidecar/MCP processes never encounter EBUSY locks!
+ */
+export async function selfUpdateMarketplace({ github, store }) {
+  const selfDir = path.join(os.homedir(), ".gemini", "config", "plugins", SELF_PLUGIN_NAME);
+  await fs.mkdir(selfDir, { recursive: true });
+
+  const tempBase = path.join(
+    os.tmpdir(),
+    `agy-market-selfup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const stagingDir = path.join(tempBase, SELF_PLUGIN_NAME);
+  await fs.mkdir(stagingDir, { recursive: true });
+
+  try {
+    const dl = await downloadGitHubSourceToStaging({
+      github,
+      store,
+      owner: MARKETPLACE_SELF_REPO.owner,
+      repo: MARKETPLACE_SELF_REPO.repo,
+      branch: "main",
+      subpath: "",
+      stagingDir,
+    });
+
+    const copyTargets = [
+      "plugin.json",
+      "mcp_config.json",
+      "README.md",
+      "package.json",
+      "package-lock.json",
+      "assets",
+      "server",
+      "sidecars",
+      "skills",
+      "ui/dist/marketplace.html",
+    ];
+
+    for (const rel of copyTargets) {
+      const src = path.join(stagingDir, rel);
+      const dest = path.join(selfDir, rel);
+      if (!existsSync(src)) continue;
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.cp(src, dest, { recursive: true, force: true });
+    }
+
+    let newVersion = "1.2.0";
+    try {
+      const pkg = JSON.parse(await fs.readFile(path.join(selfDir, "package.json"), "utf8"));
+      if (pkg.version) newVersion = pkg.version;
+    } catch {
+      // ignore
+    }
+
+    // Install production deps only if missing
+    if (!existsSync(path.join(selfDir, "node_modules", "@modelcontextprotocol", "sdk", "package.json"))) {
+      await runNpmCommand(
+        ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+        { cwd: selfDir, timeout: 90_000 }
+      ).catch(() => {});
+    }
+
+    await fs.writeFile(
+      path.join(selfDir, SOURCE_META_FILE),
+      JSON.stringify(
+        {
+          repoId: `${MARKETPLACE_SELF_REPO.owner}/${MARKETPLACE_SELF_REPO.repo}`,
+          owner: MARKETPLACE_SELF_REPO.owner,
+          repo: MARKETPLACE_SELF_REPO.repo,
+          branch: "main",
+          version: newVersion,
+          commitSha: dl.commitSha || "",
+          installKind: "plugin",
+          installedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    // Clear stale overlay caches so updated seed-catalog takes effect immediately
+    for (const stale of [
+      path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", SELF_PLUGIN_NAME, "live-registry-overlay.json"),
+      path.join(os.homedir(), ".gemini", "antigravity", "sidecar_data", SELF_PLUGIN_NAME, "marketplace", "data", "live-registry-overlay.json"),
+    ]) {
+      if (existsSync(stale)) {
+        await fs.unlink(stale).catch(() => {});
+      }
+    }
+
+    await notifyLanguageServerRefreshMcp("agy-github-marketplace_github-marketplace");
+    await notifyLanguageServerRefreshMcp();
+
+    return {
+      ok: true,
+      version: newVersion,
+      commitSha: dl.commitSha || "",
+      message: `🎉 插件市场已成功在线升级至最新版 (v${newVersion})！重新打开市场面板（或刷新）即可生效。`,
+    };
+  } finally {
+    await removeDirSafe(tempBase);
+  }
+}

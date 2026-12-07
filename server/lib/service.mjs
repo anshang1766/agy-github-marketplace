@@ -6,9 +6,11 @@ import { promisify } from "node:util";
 import { CatalogRegistry, MARKET_CATEGORIES } from "./catalog-sync.mjs";
 import { GitHubClient, parseGitHubInput } from "./github-client.mjs";
 import {
+  checkMarketplaceSelfUpdate,
   installFromGitHub,
   installFromLocalUpload,
   openLocalExtensionFolder,
+  selfUpdateMarketplace,
   toggleLocalExtension,
   uninstallLocalExtension,
 } from "./installer.mjs";
@@ -710,6 +712,17 @@ export function createMarketplaceService({
         return prepareSubmission(args);
       case "mp_submit_community":
         return submitToCommunity(args);
+      case "mp_check_self_update":
+        return checkMarketplaceSelfUpdate({ github });
+      case "mp_self_update": {
+        const res = await selfUpdateMarketplace({ github, store });
+        await catalog.init();
+        return {
+          ...res,
+          stats: catalog.getStats(),
+          catalogPage: catalog.query({ page: 1, pageSize: 36, favorites: store.getFavorites() }),
+        };
+      }
       case "mp_toggle":
         return toggle(args);
       case "mp_uninstall":

@@ -14,6 +14,13 @@ if %errorlevel% neq 0 (
 )
 
 cd /d "%~dp0"
+if exist ".git" (
+  where git >nul 2>nul
+  if %errorlevel% equ 0 (
+    echo [更新] 检测到 Git 仓库，正在自动拉取最新开源版本...
+    git pull --ff-only
+  )
+)
 if not exist "node_modules\@modelcontextprotocol\sdk\package.json" (
   echo [1/2] 正在安装本地构建依赖...
   call npm install --ignore-scripts --no-audit --no-fund

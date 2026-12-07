@@ -76,6 +76,34 @@ for (const staleOverlay of [
 const refreshed = await notifyLanguageServerRefreshMcp("agy-github-marketplace_github-marketplace");
 await notifyLanguageServerRefreshMcp();
 
+// Record source metadata so in-app self-updater knows current installed version & commit
+let headSha = "";
+try {
+  const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: ROOT });
+  headSha = stdout.trim();
+} catch {
+  // ignore if downloaded as ZIP
+}
+const pkgJson = JSON.parse(await fs.readFile(path.join(ROOT, "package.json"), "utf8"));
+await fs.writeFile(
+  path.join(TARGET_DIR, ".agy-market-source.json"),
+  JSON.stringify(
+    {
+      repoId: "anshang1766/agy-github-marketplace",
+      owner: "anshang1766",
+      repo: "agy-github-marketplace",
+      branch: "main",
+      version: pkgJson.version || "1.2.0",
+      commitSha: headSha,
+      installKind: "plugin",
+      installedAt: new Date().toISOString(),
+    },
+    null,
+    2
+  ),
+  "utf8"
+);
+
 console.log(
   `[install:global] ✅ Installed successfully at ${TARGET_DIR} (LS MCP refresh: ${
     refreshed ? "notified" : "auto-discovery"

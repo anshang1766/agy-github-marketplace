@@ -3,8 +3,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 echo "========================================================"
-echo "  ⚡ 反重力 GitHub 插件与技能市场 - 一键安装向导"
+echo "  ⚡ 反重力 GitHub 插件与技能市场 - 一键安装/升级向导"
 echo "========================================================"
+
+if [ -d ".git" ] && command -v git >/dev/null 2>&1; then
+  echo "[更新] 检测到 Git 仓库，正在自动拉取最新开源版本..."
+  git pull --ff-only || true
+fi
 
 if ! command -v node >/dev/null 2>&1; then
   echo "[错误] 未检测到 Node.js，请先安装 Node.js 18+ (https://nodejs.org/)"

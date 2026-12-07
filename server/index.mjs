@@ -697,6 +697,42 @@ mcpServer.registerTool(
   }
 );
 
+mcpServer.registerTool(
+  "mp_check_self_update",
+  {
+    title: "App Check Marketplace Self Update",
+    description: "App-only check for newer marketplace version",
+    inputSchema: {},
+    _meta: APP_ONLY_META,
+  },
+  async () => {
+    try {
+      const res = await service.dispatchAppTool("mp_check_self_update", {});
+      return okResult("ok", res);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+mcpServer.registerTool(
+  "mp_self_update",
+  {
+    title: "App Self Update Marketplace",
+    description: "App-only one-click self-updater",
+    inputSchema: {},
+    _meta: APP_ONLY_META,
+  },
+  async () => {
+    try {
+      const res = await service.dispatchAppTool("mp_self_update", {});
+      return okResult(res.message, res);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
 async function main() {
   await service.init();
   const transport = new StdioServerTransport();
