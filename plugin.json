@@ -1,11 +1,12 @@
 {
   "name": "agy-github-marketplace",
   "displayName": "GitHub 插件与技能市场",
-  "version": "1.2.2",
-  "description": "反重力开源插件与 Skill 技能市场：内置千级插件与技能索引，支持云端注册表同步、GitHub 全网实时搜索、多生态仓库解析及一键安装管理。",
+  "version": "1.3.0",
+  "description": "反重力开源插件与 Skill 技能市场：内置千级全中文扩展索引，支持每日推荐与每周一七日 Star 飙升热榜、云端注册表同步、GitHub 全网实时搜索及一键安装管理。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "打开 GitHub 插件市场面板",
+    "打开 GitHub 插件市场看看今天的每日推荐",
+    "看看本周最近 7 天 Star 上涨最快的反重力插件有哪些",
     "在插件市场搜索好用的配额监控或前端设计扩展",
     "解析 anthropics/skills 仓库并帮我推荐实用技能"
   ]

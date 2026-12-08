@@ -45,7 +45,7 @@ const cliOpts = parseCliArgs(process.argv.slice(2));
 
 const mcpServer = new McpServer({
   name: "github-marketplace",
-  version: "1.2.2",
+  version: "1.3.0",
 });
 
 // Pre-warm single-file UI bundle into RAM immediately (auto-refreshes if mtime changes after self-update)
@@ -200,9 +200,9 @@ mcpServer.registerTool(
       "打开反重力 GitHub 插件与技能市场可视化面板（内置 1,260+ 全中文插件与技能索引，支持云端同步、GitHub 全网搜索、仓库解析与一键安装）。",
     inputSchema: {
       initialTab: z
-        .enum(["featured", "search", "inspect", "upload", "installed", "settings"])
+        .enum(["daily", "featured", "search", "inspect", "upload", "installed", "settings"])
         .optional()
-        .describe("初始打开的页签"),
+        .describe("初始打开的页签（daily 为每日推荐与每周一更新的七日 Star 飙升榜）"),
       initialQuery: z
         .string()
         .optional()
@@ -244,6 +244,62 @@ mcpServer.registerTool(
 // ---------------------------------------------------------------------------
 // 3. Model-Callable Natural Language Tools
 // ---------------------------------------------------------------------------
+mcpServer.registerTool(
+  "get_daily_recommendations",
+  {
+    title: "获取每日推荐与本周七日 Star 飙升榜",
+    description:
+      "获取插件市场「每日推荐」（每日从本周飙升池轮换精选）以及每周一自动更新的「近 7 天 GitHub Star 上涨最快」的热门插件与 Skill 榜单。",
+    inputSchema: {
+      kindFilter: z
+        .enum(["all", "plugin", "skill"])
+        .optional()
+        .describe("类型筛选：默认 all（插件优先），plugin 仅看反重力插件，skill 仅看独立技能"),
+      leaderboardSort: z
+        .enum(["surge", "gain", "rate"])
+        .optional()
+        .describe("周榜排序：默认 surge（综合飙升热度），gain（7日净增 Star），rate（7日涨幅比例）"),
+    },
+  },
+  async ({ kindFilter = "all", leaderboardSort = "surge" } = {}) => {
+    try {
+      const service = await getService();
+      const data = await service.getTrending({
+        kindFilter,
+        leaderboardSort,
+        rotationOffset: 0,
+        dailyCount: 6,
+        leaderboardLimit: 15,
+      });
+      const dailyLines = (data.dailyPicks || []).map(
+        (it, i) =>
+          `${i + 1}. ${it.isCrownPick ? "👑 " : ""}[${it.kind === "skill" ? "Skill" : "Plugin"}] **${
+            it.displayName
+          }** (\`${it.repoId}\`, 近7天 +${it.weeklyStarGain} ⭐ / 总 ⭐ ${it.stars}) — ${it.description}`
+      );
+      const weeklyLines = (data.weeklyLeaderboard || []).slice(0, 10).map(
+        (it, i) =>
+          `#${i + 1} [${it.kind === "skill" ? "Skill" : "Plugin"}] **${it.displayName}** (\`${
+            it.repoId
+          }\`) — 🔥 7天 +${it.weeklyStarGain} ⭐（总 ⭐ ${it.stars}）｜${it.recommendReason}`
+      );
+      const summary = [
+        `✨ **反重力插件市场 · 每日推荐**（${data.todayKey} ${data.weekdayLabel}）`,
+        `📅 本周飙升池周期：${data.weekMonday}（周一）~ ${data.weekSunday}（周日）｜下次周榜换新：${data.nextMonday}（周一）`,
+        "",
+        "### 🌅 今日轮换主打推荐",
+        ...(dailyLines.length ? dailyLines : ["暂无推荐项"]),
+        "",
+        "### 📈 本周七日 Star 飙升 Top 10（每周一更新）",
+        ...(weeklyLines.length ? weeklyLines : ["暂无周榜数据"]),
+      ].join("\n");
+      return okResult(summary, data);
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
 mcpServer.registerTool(
   "search_github_extensions",
   {
@@ -419,6 +475,52 @@ mcpServer.registerTool(
     try {
       const service = await getService();
       return okResult("ok", await service.getBootstrap(args));
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+mcpServer.registerTool(
+  "mp_get_trending",
+  {
+    title: "App Get Daily Picks & Weekly Star Surge",
+    description: "App-only instant daily recommendations and Monday 7-day star surge leaderboard",
+    inputSchema: {
+      kindFilter: z.enum(["all", "plugin", "skill"]).optional(),
+      leaderboardSort: z.enum(["surge", "gain", "rate"]).optional(),
+      rotationOffset: z.number().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args = {}) => {
+    try {
+      const service = await getService();
+      return okResult("ok", await service.getTrending(args));
+    } catch (err) {
+      return errResult(err);
+    }
+  }
+);
+
+mcpServer.registerTool(
+  "mp_refresh_trending",
+  {
+    title: "App Refresh Weekly Star Surge Dataset",
+    description: "App-only live 7-day star surge refresh",
+    inputSchema: {
+      forceLive: z.boolean().optional(),
+      kindFilter: z.enum(["all", "plugin", "skill"]).optional(),
+      leaderboardSort: z.enum(["surge", "gain", "rate"]).optional(),
+      rotationOffset: z.number().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args = {}) => {
+    try {
+      const service = await getService();
+      const res = await service.refreshTrending(args);
+      return okResult(res.message, res);
     } catch (err) {
       return errResult(err);
     }

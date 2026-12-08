@@ -14,10 +14,14 @@ description: >-
 ## 核心工具使用指南
 
 1. **打开可视化插件市场面板 (`open_marketplace`)**
-   - 当用户说“打开插件市场”、“我想逛逛 GitHub 上的 skill”、“打开市场面板”时，直接调用 MCP 工具 `open_marketplace`（可传入 `initialTab` 与 `initialQuery`）。
+   - 当用户说“打开插件市场”、“看看今天的每日推荐”、“打开市场面板”时，直接调用 MCP 工具 `open_marketplace`（可传入 `initialTab` 与 `initialQuery`，例如 `initialTab: "daily"` 直接进入「✨ 每日推荐与七日飙升周榜」页签）。
    - 该工具会自动在侧边栏或对话内渲染完整的交互式插件市场界面。
 
-2. **在 GitHub 上搜索插件或技能 (`search_github_extensions`)**
+2. **获取每日推荐与本周七日 Star 飙升榜 (`get_daily_recommendations`)**
+   - 当用户询问“今天有什么推荐的插件”、“最近一周哪些插件比较火 / Star 涨得最快”时，调用 `get_daily_recommendations`（支持 `kindFilter: "all" | "plugin" | "skill"` 与 `leaderboardSort: "surge" | "gain" | "rate"`）。
+   - 返回每周一自动更新的近 7 天 GitHub Star 飙升总榜以及当日智能轮换的 6 款今日主打推荐。
+
+3. **在 GitHub 上搜索插件或技能 (`search_github_extensions`)**
    - 当用户希望寻找某类功能的插件或技能（例如“帮我在 GitHub 找找做 PPT 或 PDF 的 skill”、“搜一下反重力的配额监控插件”）时，调用 `search_github_extensions`。
    - `preset` 参数支持：
      - `"antigravity"`：专门搜索反重力原生插件/Sidecar/MCP App

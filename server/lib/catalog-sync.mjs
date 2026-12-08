@@ -134,11 +134,37 @@ export class CatalogRegistry {
     this._overlayItems = [];
     this._userCustomItems = [];
     this._items = [];
+    this._weeklyTrendMap = new Map();
     this._lastSyncedAt = "";
     this._liveCachePath = "";
     this._userCustomPath = "";
     this._syncInFlight = null;
     this._autoSyncTimer = null;
+  }
+
+  getAllItems() {
+    return this._items;
+  }
+
+  applyWeeklyTrendMap(trendMap) {
+    this._weeklyTrendMap = trendMap instanceof Map ? trendMap : new Map();
+    this._items = this._items.map((item) => this._attachTrendFields(item));
+  }
+
+  _attachTrendFields(item) {
+    if (!item?.repoId || item.subpath || !this._weeklyTrendMap.size) return item;
+    const hit = this._weeklyTrendMap.get(item.repoId.toLowerCase());
+    if (!hit) return item;
+    return {
+      ...item,
+      weeklyStarGain: hit.weeklyStarGain,
+      weeklyGrowthPct: hit.weeklyGrowthPct,
+      dailyStarVelocity: hit.dailyStarVelocity,
+      isNewThisWeek: hit.isNewThisWeek,
+      surgeScore: hit.surgeScore,
+      surgeBadge: hit.surgeBadge,
+      weeklyRank: hit.weeklyRank,
+    };
   }
 
   async init() {
@@ -217,7 +243,7 @@ export class CatalogRegistry {
     return Date.now() - lastTs >= maxAgeMs;
   }
 
-  startAutoSyncScheduler({ intervalMs = AUTO_SYNC_INTERVAL_MS } = {}) {
+  startAutoSyncScheduler({ intervalMs = AUTO_SYNC_INTERVAL_MS, onPeriodicCheck = null } = {}) {
     if (this._autoSyncTimer) return;
 
     // Trigger immediate non-blocking background sync on startup if >= 24h stale (or never synced)
@@ -226,13 +252,23 @@ export class CatalogRegistry {
         console.error("[agy-market] Initial daily auto-sync skipped:", err.message);
       });
     }
+    if (typeof onPeriodicCheck === "function") {
+      Promise.resolve(onPeriodicCheck()).catch((err) => {
+        console.error("[agy-market] Initial Monday trending check skipped:", err?.message || err);
+      });
+    }
 
-    // Check hourly (survives OS sleep/hibernation) and sync whenever >= 24h has elapsed
+    // Check hourly (survives OS sleep/hibernation) and sync whenever >= 24h has elapsed or Monday rolled over
     const checkPeriod = Math.min(intervalMs, HOURLY_CHECK_MS);
     this._autoSyncTimer = setInterval(() => {
       if (this.isSyncDue(intervalMs)) {
         this.syncLiveRegistry().catch((err) => {
           console.error("[agy-market] Scheduled daily auto-sync error:", err.message);
+        });
+      }
+      if (typeof onPeriodicCheck === "function") {
+        Promise.resolve(onPeriodicCheck()).catch((err) => {
+          console.error("[agy-market] Scheduled Monday trending check error:", err?.message || err);
         });
       }
     }, checkPeriod);
@@ -280,7 +316,7 @@ export class CatalogRegistry {
         if (repoKey) byRepoRoot.set(repoKey, key);
       }
     }
-    this._items = [...byUid.values()];
+    this._items = [...byUid.values()].map((item) => this._attachTrendFields(item));
   }
 
   getStats() {
@@ -356,6 +392,13 @@ export class CatalogRegistry {
     });
 
     matched.sort((a, b) => {
+      if (sort === "trending") {
+        const surgeDiff = (b.surgeScore || 0) - (a.surgeScore || 0);
+        if (surgeDiff !== 0) return surgeDiff;
+        const gainDiff = (b.weeklyStarGain || 0) - (a.weeklyStarGain || 0);
+        if (gainDiff !== 0) return gainDiff;
+        return (b.stars || 0) - (a.stars || 0);
+      }
       if (sort === "stars") {
         return (b.stars || 0) - (a.stars || 0);
       }
@@ -702,5 +745,67 @@ export class CatalogRegistry {
       .catch(() => {});
 
     return added.length;
+  }
+
+  async ingestTrendingEntries(trendingItems = [], { persist = true } = {}) {
+    if (!Array.isArray(trendingItems) || trendingItems.length === 0) return 0;
+    const existingByRepo = new Map();
+    for (const x of this._items) {
+      if (x.repoId && !x.subpath) existingByRepo.set(x.repoId.toLowerCase(), x);
+    }
+
+    const overlayByUid = new Map(this._overlayItems.map((x) => [x.uid.toLowerCase(), x]));
+    let changed = 0;
+
+    for (const item of trendingItems) {
+      if (!item?.uid || !item?.repoId) continue;
+      const lowerRepo = item.repoId.toLowerCase();
+      const existing = existingByRepo.get(lowerRepo);
+      if (existing && (existing.stars || 0) >= (item.stars || 0)) {
+        continue;
+      }
+      const clean = sanitizeEntryBranding({
+        uid: existing?.uid || item.uid,
+        kind: existing?.kind || item.kind || "plugin",
+        repoId: item.repoId,
+        owner: item.owner || item.repoId.split("/")[0],
+        repo: item.repo || item.repoId.split("/")[1],
+        subpath: existing?.subpath || item.subpath || "",
+        slug: existing?.slug || item.slug || sanitizeSlug(item.repo || item.repoId.split("/")[1]),
+        displayName: existing?.displayName || item.displayName || item.repo,
+        description:
+          existing && hasChinese(existing.description) ? existing.description : item.description,
+        descriptionEn: existing?.descriptionEn || item.descriptionEn || "",
+        stars: Math.max(existing?.stars || 0, item.stars || 0),
+        updatedAt: item.updatedAt || existing?.updatedAt || "",
+        category: existing?.category || item.category || "workflow-dev",
+        riskTier: existing?.riskTier || item.riskTier || "green",
+        hasUi: existing?.hasUi ?? Boolean(item.hasUi),
+        components: existing?.components || item.components || [],
+        tags: existing?.tags?.length ? existing.tags : (item.tags || []).slice(0, 4),
+        curated: Boolean(existing?.curated || item.curated),
+      });
+      overlayByUid.set(clean.uid.toLowerCase(), clean);
+      changed++;
+    }
+
+    if (changed === 0) return 0;
+    this._overlayItems = [...overlayByUid.values()];
+    this._mergeItems(this._seedItems, [...this._overlayItems, ...this._userCustomItems]);
+
+    if (persist && this._liveCachePath) {
+      await fs
+        .writeFile(
+          this._liveCachePath,
+          JSON.stringify({
+            syncedAt: this._lastSyncedAt || new Date().toISOString(),
+            autoSyncIntervalHours: 24,
+            items: this._overlayItems,
+          }),
+          "utf8"
+        )
+        .catch(() => {});
+    }
+    return changed;
   }
 }

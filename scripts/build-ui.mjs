@@ -50,7 +50,6 @@ const html = `<!DOCTYPE html>
             <div class="brand-logo">⚡</div>
             <div>
               <span class="brand-title">反重力 GitHub 插件市场</span>
-              <span class="brand-badge">全中文简介 · 千级扩展一键直装</span>
             </div>
           </div>
           <div class="topbar-actions">
@@ -63,6 +62,7 @@ const html = `<!DOCTYPE html>
         </div>
         <nav class="nav-tabs">
           <button class="nav-tab active" data-tab="featured">🔥 扩展广场 <span id="tab-count-featured" class="tab-count">1263</span></button>
+          <button class="nav-tab" data-tab="daily">✨ 每日推荐 <span id="tab-count-daily" class="tab-count tab-count-hot">🔥48</span></button>
           <button class="nav-tab" data-tab="search">🔍 GitHub 全网搜索</button>
           <button class="nav-tab" data-tab="inspect">📦 仓库解析直装</button>
           <button class="nav-tab" data-tab="upload">📤 上传与投稿</button>

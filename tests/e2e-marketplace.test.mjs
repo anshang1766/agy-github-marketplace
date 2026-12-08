@@ -40,6 +40,12 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
   assert.ok(htmlBundle.includes("compositionend"), "UI bundle must guard compositionend");
   assert.ok(htmlBundle.includes("isComposing"), "UI bundle must check e.isComposing");
   assert.ok(htmlBundle.includes("catalog-results-zone"), "UI bundle must use surgical zone updates");
+  assert.ok(htmlBundle.includes('data-tab="daily"'), "UI bundle must include Daily Recommendation tab");
+  assert.ok(htmlBundle.includes("featured-spotlight-zone"), "UI bundle must include Featured Spotlight banner");
+  assert.ok(
+    !htmlBundle.includes("avatars.githubusercontent.com"),
+    "UI bundle must not render external GitHub avatar boxes that hang or flicker on refresh"
+  );
 
   // 2. Verify 100% of seed-catalog.json items have Chinese descriptions
   const deployedSeed = JSON.parse(
@@ -108,6 +114,58 @@ test("End-to-End 100% Chinese Descriptions, IME Pinyin Protection, Bilingual Sea
     bootCall.structuredContent.catalogPage.items.every((it) => HAS_CJK_RE.test(it.description)),
     "Every card on Page 1 must have a Chinese description"
   );
+
+  // Verify Daily Recommendation & Monday Weekly 7-Day Star Surge integration in bootstrap & tools
+  assert.ok(bootCall.structuredContent.trending, "mp_bootstrap must include trending payload");
+  assert.equal(bootCall.structuredContent.trending.dailyPicks.length, 6, "Must provide 6 daily picks");
+  assert.ok(
+    bootCall.structuredContent.trending.weeklyLeaderboard.length >= 20,
+    "Must provide weekly 7-day star surge leaderboard"
+  );
+  assert.ok(
+    bootCall.structuredContent.trending.dailyPicks.every(
+      (it) => HAS_CJK_RE.test(it.description) && it.weeklyStarGain > 0
+    ),
+    "Every daily pick must have Chinese description and positive 7-day star gain"
+  );
+
+  const pluginOnlyTrend = await client.callTool({
+    name: "mp_get_trending",
+    arguments: { kindFilter: "plugin", leaderboardSort: "gain" },
+  });
+  assert.ok(!pluginOnlyTrend.isError);
+  assert.ok(pluginOnlyTrend.structuredContent.dailyPicks.every((it) => it.kind !== "skill"));
+  assert.ok(
+    pluginOnlyTrend.structuredContent.weeklyLeaderboard[0].weeklyStarGain >=
+      pluginOnlyTrend.structuredContent.weeklyLeaderboard[1].weeklyStarGain,
+    "Sorting leaderboard by 'gain' must order descending by weeklyStarGain"
+  );
+
+  const skillOnlyTrend = await client.callTool({
+    name: "mp_get_trending",
+    arguments: { kindFilter: "skill", leaderboardSort: "surge" },
+  });
+  assert.ok(!skillOnlyTrend.isError);
+  assert.ok(skillOnlyTrend.structuredContent.dailyPicks.length > 0);
+  assert.ok(skillOnlyTrend.structuredContent.dailyPicks.every((it) => it.kind === "skill"));
+
+  const catTrendingSort = await client.callTool({
+    name: "mp_query_catalog",
+    arguments: { sort: "trending", page: 1, pageSize: 12 },
+  });
+  assert.ok(!catTrendingSort.isError);
+  assert.ok(
+    catTrendingSort.structuredContent.items[0].weeklyStarGain > 0,
+    "Catalog 'trending' sort must surface fast-rising weekly star gain items first"
+  );
+
+  const nlDaily = await client.callTool({
+    name: "get_daily_recommendations",
+    arguments: { kindFilter: "all" },
+  });
+  assert.ok(!nlDaily.isError);
+  assert.ok(nlDaily.content?.[0]?.text?.includes("今日轮换主打推荐"));
+  assert.ok(nlDaily.content?.[0]?.text?.includes("本周七日 Star 飙升"));
 
   // Verify newly discovered community kit & boot animation repos are searchable via smart bilingual query
   const kitRes = await client.callTool({

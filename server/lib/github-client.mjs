@@ -582,6 +582,7 @@ export class GitHubClient {
       description: r.description || "暂无仓库简介",
       stars: r.stargazers_count || 0,
       forks: r.forks_count || 0,
+      createdAt: r.created_at || "",
       updatedAt: r.pushed_at || r.updated_at || "",
       defaultBranch: r.default_branch || "main",
       language: r.language || "",

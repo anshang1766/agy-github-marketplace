@@ -1,7 +1,7 @@
 {
   "name": "agy-github-marketplace",
-  "version": "1.2.2",
-  "description": "反重力开源插件与 Skill 技能市场：内置 1,260+ 全中文扩展索引，支持每日自动同步、中英同义全网检索、本地上传与全网投稿及面板内一键自升级。",
+  "version": "1.3.0",
+  "description": "反重力开源插件与 Skill 技能市场：内置 1,260+ 全中文扩展索引，新增每日推荐与每周一七日 Star 飙升榜，支持每日自动同步、中英同义全网检索、本地上传与全网投稿及面板内一键自升级。",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -16,6 +16,7 @@
   "homepage": "https://github.com/anshang1766/agy-github-marketplace",
   "scripts": {
     "build:seed": "node scripts/build-seed-catalog.mjs",
+    "build:trending": "node scripts/update-weekly-trending.mjs",
     "build:ui": "node scripts/build-ui.mjs",
     "start:web": "node server/standalone.mjs",
     "install:global": "node scripts/install-self.mjs",

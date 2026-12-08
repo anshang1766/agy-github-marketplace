@@ -7,10 +7,30 @@ let currentBootPct = 10;
 const state = {
   ready: false,
   justRevealed: false,
-  activeTab: "featured", // featured | search | inspect | upload | installed | settings
+  activeTab: "featured", // daily | featured | search | inspect | upload | installed | settings
   installScope: "global", // global | workspace
   hasWorkspace: false,
   workspaceRoot: "",
+
+  // Daily Recommendation & Monday-Updated 7-Day Star Surge Pool
+  trending: {
+    todayKey: "",
+    weekdayLabel: "",
+    isMondayToday: false,
+    weekMonday: "",
+    weekSunday: "",
+    nextMonday: "",
+    daysUntilNextMonday: 7,
+    updatedAt: "",
+    kindFilter: "all", // all | plugin | skill
+    leaderboardSort: "surge", // surge | gain | rate
+    rotationOffset: 0,
+    counts: { totalPool: 0, plugins: 0, skills: 0 },
+    dailyPicks: [],
+    weeklyLeaderboard: [],
+  },
+  trendingLoading: false,
+  trendingRefreshing: false,
 
   // Main Indexed Catalog tab (1,000+ Chinese localized plugins & standalone skills)
   categories: [],
@@ -128,6 +148,9 @@ function applyBootstrapPayload(data, { markReady = true } = {}) {
   if (!data || typeof data !== "object") return;
   if (Array.isArray(data.categories)) state.categories = data.categories;
   if (data.catalogPage) applyCatalogPage(data.catalogPage);
+  if (data.trending) {
+    state.trending = { ...state.trending, ...data.trending };
+  }
   if (data.catalogStats && !data.catalogPage) {
     state.catalogStats = { ...state.catalogStats, ...data.catalogStats };
   }
@@ -443,18 +466,6 @@ function isRepoInstalled(repoId, subpath = "") {
   return list.find((x) => !x.subpath) || list[0];
 }
 
-function renderAvatar(owner, avatarUrl) {
-  const initial = (owner || "G").slice(0, 1).toUpperCase();
-  if (avatarUrl) {
-    return `<div class="avatar"><img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(
-      owner
-    )}" loading="lazy" onerror="this.remove();this.parentElement.textContent='${escapeHtml(
-      initial
-    )}';" /></div>`;
-  }
-  return `<div class="avatar">${escapeHtml(initial)}</div>`;
-}
-
 /**
  * Surgical Zone Renderer:
  * Updates ONLY the results/chips containers WITHOUT touching `<input>` DOM nodes!
@@ -465,16 +476,31 @@ function smartRefreshView() {
   // Update topbar tab badge counts if topbar already exists
   const tabFeaturedCount = document.getElementById("tab-count-featured");
   if (tabFeaturedCount) tabFeaturedCount.textContent = String(state.catalogStats.total);
+  const tabDailyCount = document.getElementById("tab-count-daily");
+  if (tabDailyCount) {
+    const cnt = state.trending.counts?.totalPool;
+    tabDailyCount.textContent = cnt ? `🔥${cnt}` : "周榜";
+  }
   const tabInstCount = document.getElementById("tab-count-installed");
   if (tabInstCount) tabInstCount.textContent = String(state.installed.length);
   const quotaPill = document.getElementById("header-quota-pill");
   if (quotaPill) quotaPill.textContent = computeQuotaLabel();
 
-  if (state.activeTab === "featured") {
+  if (state.activeTab === "daily") {
+    const dailyMount = document.getElementById("daily-tab-mount");
+    if (dailyMount) {
+      dailyMount.innerHTML = renderDailyTabInnerHtml();
+      renderModal();
+      renderToasts();
+      return;
+    }
+  } else if (state.activeTab === "featured") {
+    const spotlightZone = document.getElementById("featured-spotlight-zone");
     const chipsZone = document.getElementById("catalog-chips-zone");
     const resultsZone = document.getElementById("catalog-results-zone");
     const syncBtn = document.getElementById("sync-cloud-btn");
     if (chipsZone && resultsZone) {
+      if (spotlightZone) spotlightZone.innerHTML = renderFeaturedSpotlightBannerHtml();
       chipsZone.innerHTML = renderCatalogChipsHtml();
       resultsZone.innerHTML = renderCatalogResultsHtml();
       if (syncBtn) {
@@ -575,12 +601,66 @@ async function syncCloudRegistry() {
   try {
     const res = await bridge.callTool("mp_sync_registry", {});
     if (res.catalogPage) applyCatalogPage(res.catalogPage);
+    if (res.trending) state.trending = { ...state.trending, ...res.trending };
     showToast(res.message || "云端扩展源同步成功！", "success");
     await fetchCatalogPage(1);
   } catch (err) {
     showToast(err.message, "error");
   } finally {
     state.syncingRegistry = false;
+    smartRefreshView();
+  }
+}
+
+async function fetchTrendingView({
+  kindFilter = state.trending.kindFilter,
+  leaderboardSort = state.trending.leaderboardSort,
+  rotationOffset = state.trending.rotationOffset,
+} = {}) {
+  state.trendingLoading = true;
+  state.trending.kindFilter = kindFilter;
+  state.trending.leaderboardSort = leaderboardSort;
+  state.trending.rotationOffset = rotationOffset;
+  try {
+    const res = await bridge.callTool("mp_get_trending", {
+      kindFilter,
+      leaderboardSort,
+      rotationOffset,
+    });
+    if (res && typeof res === "object") {
+      state.trending = { ...state.trending, ...res };
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.trendingLoading = false;
+    smartRefreshView();
+  }
+}
+
+async function rotateDailyPicks() {
+  const nextOffset = (Number(state.trending.rotationOffset) || 0) + 1;
+  await fetchTrendingView({ rotationOffset: nextOffset });
+}
+
+async function refreshWeeklyTrendingNow() {
+  if (state.trendingRefreshing) return;
+  state.trendingRefreshing = true;
+  smartRefreshView();
+  try {
+    const res = await bridge.callTool("mp_refresh_trending", {
+      forceLive: true,
+      kindFilter: state.trending.kindFilter,
+      leaderboardSort: state.trending.leaderboardSort,
+      rotationOffset: state.trending.rotationOffset,
+    });
+    if (res?.trending) state.trending = { ...state.trending, ...res.trending };
+    if (res?.catalogPage) applyCatalogPage(res.catalogPage);
+    showToast(res?.message || "本周七日 Star 飙升榜已刷新！", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    state.trendingRefreshing = false;
     smartRefreshView();
   }
 }
@@ -834,8 +914,7 @@ function renderCatalogResultsHtml() {
               <div>
                 <div class="card-head">
                   <div class="card-identity">
-                    ${renderAvatar(item.owner, `https://avatars.githubusercontent.com/${item.owner}?s=64`)}
-                    <div style="min-width:0">
+                    <div style="min-width:0;flex:1">
                       <div class="card-title" title="${escapeHtml(item.displayName)}">${escapeHtml(
             item.displayName
           )}</div>
@@ -859,6 +938,13 @@ function renderCatalogResultsHtml() {
                   <span class="tag ${isSkill ? "badge-green" : "badge-blue"}">${
             isSkill ? "📘 Skill 技能" : item.hasUi ? "🖥️ 可视化插件" : "🔌 插件包"
           }</span>
+                  ${
+                    item.weeklyStarGain > 0
+                      ? `<span class="surge-pill" title="近 7 天 GitHub 星标新增 +${item.weeklyStarGain}">🔥 7天 +${formatStars(
+                          item.weeklyStarGain
+                        )} ⭐</span>`
+                      : ""
+                  }
                   ${riskBadgeHtml(item.riskTier)}
                   ${
                     installedHit
@@ -875,12 +961,10 @@ function renderCatalogResultsHtml() {
               </div>
               <div class="card-foot">
                 ${
-                  isSkill
+                  isSkill && item.subpath
                     ? `<button class="btn btn-sm"
                         data-preview-skill="${escapeHtml(item.repoId)}"
-                        data-skill-file="${escapeHtml(
-                          item.subpath ? item.subpath + "/SKILL.md" : "SKILL.md"
-                        )}"
+                        data-skill-file="${escapeHtml(item.subpath + "/SKILL.md")}"
                         data-ref="">📄 预览技能</button>`
                     : `<button class="btn btn-sm" data-inspect="${escapeHtml(item.repoId)}">
                         ${isVault ? "📂 解析选装子插件" : "🔍 详情与套件"}
@@ -928,6 +1012,357 @@ function renderCatalogResultsHtml() {
   `;
 }
 
+function renderFeaturedSpotlightBannerHtml() {
+  const tr = state.trending;
+  const picks = Array.isArray(tr?.dailyPicks) ? tr.dailyPicks.slice(0, 3) : [];
+  if (
+    picks.length === 0 ||
+    state.catalogQuery.trim() ||
+    state.catalogPage > 1 ||
+    state.catalogKind !== "all" ||
+    state.catalogCategory !== "all"
+  ) {
+    return "";
+  }
+
+  return `
+    <div class="spotlight-banner">
+      <div class="spotlight-head">
+        <div class="spotlight-title-group">
+          <span class="spotlight-title">✨ 今日飙升精选</span>
+          <span class="daily-pill-primary">${escapeHtml(tr.todayKey || "今日")} ${escapeHtml(
+    tr.weekdayLabel || ""
+  )}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" data-rotate-daily="1" title="从本周七日飙升池中换一组今日推荐">
+            🎲 换一批
+          </button>
+          <button class="btn btn-sm btn-primary" data-tab="daily">
+            查看完整每日推荐与周飙升榜 (${tr.counts?.totalPool || picks.length}) →
+          </button>
+        </div>
+      </div>
+
+      <div class="daily-mini-grid">
+        ${picks
+          .map((it, idx) => {
+            const isSkill = it.kind === "skill";
+            const installKind = isSkill ? "skill" : "plugin";
+            const installedHit = isRepoInstalled(it.repoId, it.subpath || "");
+            const busyKey = `install:${it.repoId}#${it.subpath || ""}:${installKind}`;
+            const isBusy = state.busyActions.has(busyKey);
+            return `
+              <div class="daily-mini-card ${idx === 0 ? "is-crown" : ""}">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:7px;flex-wrap:wrap">
+                    <span class="${idx === 0 ? "crown-ribbon" : "pick-ribbon"}">
+                      ${idx === 0 ? "👑 今日头牌推荐" : `✨ 今日推荐 #${idx + 1}`}
+                    </span>
+                    <span class="surge-pill">🔥 7天 +${formatStars(it.weeklyStarGain)} ⭐</span>
+                  </div>
+                  <div class="card-identity">
+                    <div style="min-width:0;flex:1">
+                      <div class="card-title" title="${escapeHtml(it.displayName)}">${escapeHtml(
+              it.displayName
+            )}</div>
+                      <div class="card-repo">${escapeHtml(it.repoId)} · 总 ⭐ ${formatStars(
+              it.stars
+            )}</div>
+                    </div>
+                  </div>
+                  <p class="card-desc" style="margin-top:6px;-webkit-line-clamp:2;min-height:34px">${escapeHtml(
+                    it.description
+                  )}</p>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:6px;border-top:1px solid var(--border-col)">
+                  <span class="tag ${isSkill ? "badge-green" : "badge-blue"}">${
+              isSkill ? "📘 Skill" : it.hasUi ? "🖥️ 可视化插件" : "🔌 插件"
+            }</span>
+                  <div style="display:flex;gap:5px">
+                    <button class="btn btn-sm" data-inspect="${escapeHtml(it.repoId)}">详情</button>
+                    <button class="btn btn-sm ${installedHit ? "btn-success" : "btn-primary"}"
+                      data-catalog-install="${escapeHtml(it.repoId)}"
+                      data-subpath="${escapeHtml(it.subpath || "")}"
+                      data-kind="${installKind}"
+                      data-slug="${escapeHtml(it.slug || "")}"
+                      ${isBusy ? "disabled" : ""}>
+                      ${isBusy ? "安装中..." : installedHit ? "重装" : "一键安装"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderDailyTabInnerHtml() {
+  const tr = state.trending || {};
+  const favSet = new Set(state.favorites);
+  const picks = Array.isArray(tr.dailyPicks) ? tr.dailyPicks : [];
+  const board = Array.isArray(tr.weeklyLeaderboard) ? tr.weeklyLeaderboard : [];
+  const counts = tr.counts || { totalPool: 0, plugins: 0, skills: 0 };
+
+  const kindChips = [
+    { id: "all", label: `🌟 全部推荐 · 插件优先 (${counts.totalPool || 0})` },
+    { id: "plugin", label: `🔌 仅看反重力插件 (${counts.plugins || 0})` },
+    { id: "skill", label: `📘 仅看独立 Skill 技能 (${counts.skills || 0})` },
+  ];
+
+  const sortChips = [
+    { id: "surge", label: "🚀 综合飙升热度" },
+    { id: "gain", label: "⭐ 近 7 天净增 Star" },
+    { id: "rate", label: "📈 近 7 天涨幅比例" },
+  ];
+
+  const nextUpdateBadge = tr.isMondayToday
+    ? "🎉 今日（周一）已更新本周飙升池"
+    : `⏭️ 下次周榜换新：${tr.nextMonday || "下周一"}（${tr.daysUntilNextMonday || 7} 天后）`;
+
+  const dailyCardsHtml = picks.length
+    ? `<div class="card-grid">${picks
+        .map((item) => {
+          const isSkill = item.kind === "skill";
+          const installKind = isSkill ? "skill" : "plugin";
+          const installedHit = isRepoInstalled(item.repoId, item.subpath || "");
+          const isFav = favSet.has(item.uid) || favSet.has(item.repoId);
+          const busyKey = `install:${item.repoId}#${item.subpath || ""}:${installKind}`;
+          const isBusy = state.busyActions.has(busyKey);
+
+          return `
+            <div class="card ${item.isCrownPick ? "card-crown" : ""}">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:9px;flex-wrap:wrap">
+                  <span class="${item.isCrownPick ? "crown-ribbon" : "pick-ribbon"}">
+                    ${item.isCrownPick ? "👑 今日头牌推荐" : `✨ 今日精选 #${item.dailyRank}`}
+                  </span>
+                  <span class="surge-pill">
+                    🔥 近7天 +${Number(item.weeklyStarGain || 0).toLocaleString()} ⭐
+                  </span>
+                </div>
+                <div class="card-head">
+                  <div class="card-identity">
+                    <div style="min-width:0;flex:1">
+                      <div class="card-title" title="${escapeHtml(item.displayName)}">${escapeHtml(
+            item.displayName
+          )}</div>
+                      <div class="card-repo">
+                        ${escapeHtml(item.repoId)} · 总计 ⭐ ${formatStars(item.stars)}
+                      </div>
+                    </div>
+                  </div>
+                  <button class="fav-btn ${isFav ? "active" : ""}" data-fav="${escapeHtml(
+            item.uid
+          )}" title="收藏/取消收藏">${isFav ? "★" : "☆"}</button>
+                </div>
+                <p class="card-desc" style="margin-top:8px">${escapeHtml(item.description)}</p>
+                ${
+                  item.recommendReason
+                    ? `<div class="rec-reason-box">💡 ${escapeHtml(item.recommendReason)}</div>`
+                    : ""
+                }
+                <div class="tag-list" style="margin-top:8px">
+                  <span class="tag ${isSkill ? "badge-green" : "badge-blue"}">${
+            isSkill ? "📘 Skill 技能" : item.hasUi ? "🖥️ 可视化插件" : "🔌 反重力插件"
+          }</span>
+                  ${item.surgeBadge ? `<span class="tag badge-yellow">${escapeHtml(item.surgeBadge)}</span>` : ""}
+                  ${riskBadgeHtml(item.riskTier)}
+                  ${
+                    installedHit
+                      ? `<span class="tag badge-green">✓ 已安装 (${
+                          installedHit.scope === "global" ? "全局" : "工作区"
+                        })</span>`
+                      : ""
+                  }
+                </div>
+              </div>
+              <div class="card-foot">
+                <button class="btn btn-sm" data-inspect="${escapeHtml(item.repoId)}">
+                  🔍 详情与套件
+                </button>
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-sm" data-ext-url="https://github.com/${escapeHtml(
+                    item.repoId
+                  )}" title="在浏览器打开 GitHub">↗</button>
+                  <button class="btn btn-sm ${installedHit ? "btn-success" : "btn-primary"}"
+                    data-catalog-install="${escapeHtml(item.repoId)}"
+                    data-subpath="${escapeHtml(item.subpath || "")}"
+                    data-kind="${installKind}"
+                    data-slug="${escapeHtml(item.slug || "")}"
+                    ${isBusy ? "disabled" : ""}>
+                    ${isBusy ? "安装中..." : installedHit ? "重新安装" : "一键安装"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}</div>`
+    : `<div class="empty-state">暂无匹配的每日推荐数据，点击右上角「🔄 刷新本周飙升数据」拉取最新热度。</div>`;
+
+  const leaderboardHtml = board.length
+    ? `<div class="leaderboard-list">
+        ${board
+          .map((item) => {
+            const rank = item.displayRank || item.weeklyRank || 1;
+            const rankCls = rank <= 3 ? `rank-${rank}` : "";
+            const isSkill = item.kind === "skill";
+            const installKind = isSkill ? "skill" : "plugin";
+            const installedHit = isRepoInstalled(item.repoId, item.subpath || "");
+            const busyKey = `install:${item.repoId}#${item.subpath || ""}:${installKind}`;
+            const isBusy = state.busyActions.has(busyKey);
+
+            return `
+              <div class="leaderboard-row">
+                <div class="leaderboard-left">
+                  <div class="rank-badge ${rankCls}">#${rank}</div>
+                  <div style="min-width:0;flex:1">
+                    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                      <span style="font-weight:700;font-size:14px">${escapeHtml(
+                        item.displayName
+                      )}</span>
+                      <span class="muted" style="font-size:12px">${escapeHtml(item.repoId)}</span>
+                      <span class="tag ${isSkill ? "badge-green" : "badge-blue"}">${
+              isSkill ? "📘 Skill" : item.hasUi ? "🖥️ 可视化插件" : "🔌 插件"
+            }</span>
+                      ${
+                        item.surgeBadge
+                          ? `<span class="tag badge-yellow">${escapeHtml(item.surgeBadge)}</span>`
+                          : ""
+                      }
+                      ${riskBadgeHtml(item.riskTier)}
+                      ${installedHit ? '<span class="tag badge-green">✓ 已安装</span>' : ""}
+                    </div>
+                    <div style="font-size:12.5px;color:var(--text-sub);margin-top:4px">
+                      ${escapeHtml(item.description)}
+                    </div>
+                    ${
+                      item.recommendReason
+                        ? `<div class="muted" style="font-size:11.5px;margin-top:3px">💡 ${escapeHtml(
+                            item.recommendReason
+                          )}</div>`
+                        : ""
+                    }
+                  </div>
+                </div>
+
+                <div class="leaderboard-right">
+                  <div class="lb-metric-box">
+                    <div class="lb-gain-num">🔥 +${Number(
+                      item.weeklyStarGain || 0
+                    ).toLocaleString()} ⭐ / 7天</div>
+                    <div class="lb-gain-sub">
+                      总 ⭐ ${formatStars(item.stars)} · 日均 +${escapeHtml(
+              String(item.dailyStarVelocity || 0)
+            )}
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <button class="btn btn-sm" data-inspect="${escapeHtml(item.repoId)}">详情</button>
+                    <button class="btn btn-sm" data-ext-url="https://github.com/${escapeHtml(
+                      item.repoId
+                    )}" title="打开 GitHub">↗</button>
+                    <button class="btn btn-sm ${installedHit ? "btn-success" : "btn-primary"}"
+                      data-catalog-install="${escapeHtml(item.repoId)}"
+                      data-subpath="${escapeHtml(item.subpath || "")}"
+                      data-kind="${installKind}"
+                      data-slug="${escapeHtml(item.slug || "")}"
+                      ${isBusy ? "disabled" : ""}>
+                      ${isBusy ? "安装中..." : installedHit ? "重新安装" : "一键安装"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>`
+    : `<div class="empty-state">当前分类下暂无周飙升记录。</div>`;
+
+  return `
+    <div class="daily-hero">
+      <div style="max-width:780px">
+        <div class="daily-meta-row">
+          <span class="daily-pill-primary">📅 ${escapeHtml(tr.todayKey || "今日")} ${escapeHtml(
+    tr.weekdayLabel || ""
+  )} · 每日推荐</span>
+          <span class="daily-pill-sub">🔥 本周飙升池周期：${escapeHtml(
+            tr.weekMonday || ""
+          )} (周一) — ${escapeHtml(tr.weekSunday || "")} (周日)</span>
+          <span class="daily-pill-sub">${escapeHtml(nextUpdateBadge)}</span>
+        </div>
+        <div style="font-size:17px;font-weight:800;margin-bottom:4px">
+          ✨ 每日推荐 × 七日 GitHub Star 飙升榜
+        </div>
+        <div class="muted" style="font-size:12.5px">
+          每周一自动统计过去 7 天内 GitHub 星标上涨最快的一批热门反重力插件与 Agent 技能锁定本周候选池；每日从中智能轮换 6 款主打推荐（上次数据同步：${escapeHtml(
+            formatSyncTime(tr.updatedAt)
+          )}）。
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-self:center">
+        <button class="btn" id="btn-rotate-daily" ${state.trendingLoading ? "disabled" : ""}>
+          🎲 换一组今日推荐
+        </button>
+        <button class="btn btn-primary" id="btn-refresh-trending" ${
+          state.trendingRefreshing ? "disabled" : ""
+        }>
+          ${state.trendingRefreshing ? "⏳ 正在统计近7天涨幅..." : "🔄 刷新本周飙升数据"}
+        </button>
+      </div>
+    </div>
+
+    <div class="chip-row">
+      ${kindChips
+        .map(
+          (c) =>
+            `<button class="chip ${tr.kindFilter === c.id ? "active" : ""}" data-trending-kind="${
+              c.id
+            }">${c.label}</button>`
+        )
+        .join("")}
+    </div>
+
+    <div class="section-heading-bar" style="margin-top:6px">
+      <div class="section-heading-title">
+        <span>🌅 今日主打推荐</span>
+        <span class="muted" style="font-size:12px;font-weight:500">
+          （每日从本周 7 日飙升池轮换 6 款，头牌按周一至周日不重样轮值）
+        </span>
+      </div>
+    </div>
+    ${dailyCardsHtml}
+
+    <div class="section-heading-bar" style="margin-top:24px">
+      <div class="section-heading-title">
+        <span>📈 本周七日 Star 飙升总榜</span>
+        <span class="muted" style="font-size:12px;font-weight:500">
+          （每周一自动更新 · Top ${board.length}）
+        </span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${sortChips
+          .map(
+            (s) =>
+              `<button class="chip ${
+                tr.leaderboardSort === s.id ? "active" : ""
+              }" data-trending-sort="${s.id}">${s.label}</button>`
+          )
+          .join("")}
+      </div>
+    </div>
+    ${leaderboardHtml}
+  `;
+}
+
+function renderDailyTab() {
+  return `<div id="daily-tab-mount">${renderDailyTabInnerHtml()}</div>`;
+}
+
 function renderFeaturedTab() {
   const st = state.catalogStats;
   return `
@@ -937,6 +1372,7 @@ function renderFeaturedTab() {
         value="${escapeHtml(state.catalogQuery)}" />
       <select id="catalog-sort-select" class="scope-select">
         <option value="recommended" ${state.catalogSort === "recommended" ? "selected" : ""}>综合推荐排序</option>
+        <option value="trending" ${state.catalogSort === "trending" ? "selected" : ""}>🔥 本周 Star 飙升最快</option>
         <option value="stars" ${state.catalogSort === "stars" ? "selected" : ""}>按星标数最高</option>
         <option value="updated" ${state.catalogSort === "updated" ? "selected" : ""}>按最近更新</option>
         <option value="name" ${state.catalogSort === "name" ? "selected" : ""}>按名称 A-Z</option>
@@ -947,6 +1383,7 @@ function renderFeaturedTab() {
         ${state.syncingRegistry ? "⏳ 同步中..." : "🔄 同步云端最新源"}
       </button>
     </div>
+    <div id="featured-spotlight-zone">${renderFeaturedSpotlightBannerHtml()}</div>
     <div id="catalog-chips-zone">${renderCatalogChipsHtml()}</div>
     <div id="catalog-results-zone">${renderCatalogResultsHtml()}</div>
   `;
@@ -1009,8 +1446,7 @@ function renderSearchResultsHtml() {
               <div>
                 <div class="card-head">
                   <div class="card-identity">
-                    ${renderAvatar(item.owner, item.avatarUrl)}
-                    <div style="min-width:0">
+                    <div style="min-width:0;flex:1">
                       <div class="card-title" title="${escapeHtml(item.fullName)}">${escapeHtml(
             item.repo
           )}</div>
@@ -1082,8 +1518,7 @@ function renderInspectHeaderHtml(d) {
   return `
     <div class="card-head" style="flex-wrap:wrap;gap:12px">
       <div class="card-identity">
-        ${renderAvatar(r.owner, r.avatarUrl)}
-        <div>
+        <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span style="font-size:16px;font-weight:800">${escapeHtml(r.fullName)}</span>
             <span class="tag">⭐ ${formatStars(r.stars)}</span>
@@ -1799,7 +2234,8 @@ function renderApp() {
   let tabBody = "";
   if (!state.ready) {
     tabBody = renderBootSkeletonHtml();
-  } else if (state.activeTab === "featured") tabBody = renderFeaturedTab();
+  } else if (state.activeTab === "daily") tabBody = renderDailyTab();
+  else if (state.activeTab === "featured") tabBody = renderFeaturedTab();
   else if (state.activeTab === "search") tabBody = renderSearchTab();
   else if (state.activeTab === "inspect") tabBody = renderInspectTab();
   else if (state.activeTab === "upload") tabBody = renderUploadTab();
@@ -1817,7 +2253,6 @@ function renderApp() {
             <div class="brand-logo">⚡</div>
             <div>
               <span class="brand-title">反重力 GitHub 插件市场</span>
-              <span class="brand-badge">全中文简介 · 千级扩展一键直装</span>
             </div>
           </div>
           <div class="topbar-actions">
@@ -1858,6 +2293,11 @@ function renderApp() {
         <nav class="nav-tabs">
           <button class="nav-tab ${state.activeTab === "featured" ? "active" : ""}" data-tab="featured">
             🔥 扩展广场 <span id="tab-count-featured" class="tab-count">${state.catalogStats.total}</span>
+          </button>
+          <button class="nav-tab ${state.activeTab === "daily" ? "active" : ""}" data-tab="daily">
+            ✨ 每日推荐 <span id="tab-count-daily" class="tab-count tab-count-hot">${
+              state.trending.counts?.totalPool ? `🔥${state.trending.counts.totalPool}` : "周榜"
+            }</span>
           </button>
           <button class="nav-tab ${state.activeTab === "search" ? "active" : ""}" data-tab="search">
             🔍 GitHub 全网搜索
@@ -2073,6 +2513,7 @@ function attachGlobalListeners() {
       try {
         const res = await bridge.callTool("mp_self_update", {});
         if (res.catalogPage) applyCatalogPage(res.catalogPage);
+        if (res.trending) state.trending = { ...state.trending, ...res.trending };
         if (res.stats) state.catalogStats = { ...state.catalogStats, ...res.stats };
         state.selfUpdateInfo = { hasUpdate: false, localVersion: res.version, remoteVersion: res.version };
         showToast(res.message || "市场在线升级成功！", "success");
@@ -2082,6 +2523,28 @@ function attachGlobalListeners() {
         state.selfUpdating = false;
         renderApp();
       }
+      return;
+    }
+
+    if (target.id === "btn-rotate-daily" || target.getAttribute("data-rotate-daily")) {
+      await rotateDailyPicks();
+      return;
+    }
+
+    if (target.id === "btn-refresh-trending") {
+      await refreshWeeklyTrendingNow();
+      return;
+    }
+
+    const trendingKind = target.getAttribute("data-trending-kind");
+    if (trendingKind) {
+      await fetchTrendingView({ kindFilter: trendingKind, rotationOffset: 0 });
+      return;
+    }
+
+    const trendingSort = target.getAttribute("data-trending-sort");
+    if (trendingSort) {
+      await fetchTrendingView({ leaderboardSort: trendingSort });
       return;
     }
 

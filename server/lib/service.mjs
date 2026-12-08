@@ -18,6 +18,7 @@ import { scanAllLocalExtensions } from "./local-scanner.mjs";
 import { inspectGitHubRepository, sanitizeSlug } from "./repo-scanner.mjs";
 import { MarketplaceStore } from "./store.mjs";
 import { DescriptionTranslator, hasChinese } from "./translator.mjs";
+import { TrendingRecommender } from "./trending-recommender.mjs";
 
 const execFileAsync = promisify(execFile);
 const COMMUNITY_REPO = "anshang1766/agy-github-marketplace";
@@ -65,15 +66,22 @@ export function createMarketplaceService({
   const translator = new DescriptionTranslator({ dataDir: store.dataDir });
   const github = new GitHubClient({ store });
   const catalog = new CatalogRegistry({ store, translator, github });
+  const trending = new TrendingRecommender({ store, translator, github, catalog });
 
   async function init() {
     await store.init();
     await translator.init();
     await catalog.init();
+    await trending.init();
     if (autoSync) {
-      catalog.startAutoSyncScheduler(
-        autoSyncIntervalMs ? { intervalMs: autoSyncIntervalMs } : undefined
-      );
+      catalog.startAutoSyncScheduler({
+        ...(autoSyncIntervalMs ? { intervalMs: autoSyncIntervalMs } : {}),
+        onPeriodicCheck: async () => {
+          if (trending.isMondayUpdateDue()) {
+            await trending.refreshWeeklyTrending({ forceLive: false });
+          }
+        },
+      });
     }
   }
 
@@ -143,6 +151,11 @@ export function createMarketplaceService({
       initialQuery,
       categories: MARKET_CATEGORIES,
       catalogPage: firstPage,
+      trending: trending.getPayload({
+        kindFilter: "all",
+        leaderboardSort: "surge",
+        rotationOffset: 0,
+      }),
       installed: local.items,
       installedByRepo: local.installedByRepo,
       workspaceRoot: local.workspaceRoot,
@@ -150,6 +163,47 @@ export function createMarketplaceService({
       favorites,
       settings: store.getPublicSettings(),
       rateLimit: store.getRateLimit(),
+    };
+  }
+
+  async function getTrending({
+    kindFilter = "all",
+    leaderboardSort = "surge",
+    rotationOffset = 0,
+    dailyCount = 6,
+    leaderboardLimit = 30,
+  } = {}) {
+    return trending.getPayload({
+      kindFilter,
+      leaderboardSort,
+      rotationOffset,
+      dailyCount,
+      leaderboardLimit,
+    });
+  }
+
+  async function refreshTrending({
+    forceLive = true,
+    kindFilter = "all",
+    leaderboardSort = "surge",
+    rotationOffset = 0,
+  } = {}) {
+    await trending.refreshWeeklyTrending({ forceLive });
+    const payload = trending.getPayload({
+      kindFilter,
+      leaderboardSort,
+      rotationOffset,
+    });
+    const firstPage = catalog.query({
+      page: 1,
+      pageSize: 36,
+      favorites: store.getFavorites(),
+    });
+    return {
+      trending: payload,
+      catalogPage: firstPage,
+      stats: catalog.getStats(),
+      message: `本周七日 Star 飙升榜已刷新（周期：${payload.weekMonday} ~ ${payload.weekSunday}，共收录 ${payload.counts.totalPool} 项高热扩展）！`,
     };
   }
 
@@ -212,6 +266,7 @@ export function createMarketplaceService({
 
   async function syncRegistry() {
     const stats = await catalog.syncLiveRegistry();
+    trending.recordDailyStarSnapshot().catch(() => {});
     const firstPage = catalog.query({
       page: 1,
       pageSize: 36,
@@ -220,6 +275,7 @@ export function createMarketplaceService({
     return {
       stats,
       catalogPage: firstPage,
+      trending: trending.getPayload(),
       message: `云端扩展索引同步完成：当前共收录 ${stats.total} 项扩展（${stats.plugins} 个插件 + ${stats.skills} 个独立技能）！`,
     };
   }
@@ -712,6 +768,10 @@ export function createMarketplaceService({
     switch (name) {
       case "mp_bootstrap":
         return getBootstrap(args);
+      case "mp_get_trending":
+        return getTrending(args);
+      case "mp_refresh_trending":
+        return refreshTrending(args);
       case "mp_query_catalog":
         return queryCatalog(args);
       case "mp_sync_registry":
@@ -743,9 +803,11 @@ export function createMarketplaceService({
       case "mp_self_update": {
         const res = await selfUpdateMarketplace({ github, store });
         await catalog.init();
+        await trending.init();
         return {
           ...res,
           stats: catalog.getStats(),
+          trending: trending.getPayload(),
           catalogPage: catalog.query({ page: 1, pageSize: 36, favorites: store.getFavorites() }),
         };
       }
@@ -770,8 +832,11 @@ export function createMarketplaceService({
     translator,
     github,
     catalog,
+    trending,
     getSummary,
     getBootstrap,
+    getTrending,
+    refreshTrending,
     queryCatalog,
     syncRegistry,
     searchGitHub,

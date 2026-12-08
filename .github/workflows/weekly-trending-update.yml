@@ -1,0 +1,53 @@
+name: Weekly Monday 7-Day Star Surge Recommendation Update
+
+on:
+  schedule:
+    # Runs every Monday at 00:00 UTC (08:00 Beijing Time / Asia/Shanghai)
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-trending-monday-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  update-weekly-trending:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Compute 7-day fast-rising Star plugins & skills
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/update-weekly-trending.mjs
+
+      - name: Commit and push updated Monday trending dataset
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/data/weekly-trending.json docs/weekly-trending.json server/data/star-history-snapshot.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          WEEK_KEY=$(node -e 'const fs=require("fs");console.log(JSON.parse(fs.readFileSync("server/data/weekly-trending.json","utf8")).weekMonday)')
+          git commit -m "chore(trending): update Monday 7-day star surge recommendations (${WEEK_KEY})"
+          git pull --rebase origin main
+          git push origin main
